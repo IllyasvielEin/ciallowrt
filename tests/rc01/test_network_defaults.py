@@ -14,6 +14,13 @@ config_foreach() { :; }
 uci() {
     case "$1:$2" in
         -q:batch) cat ;;
+        -q:get)
+            case "$3" in
+                network.lan.proto) printf '%s\n' "${RC01_TEST_LAN_PROTO:-}" ;;
+                network.lan.ipaddr) printf '%s\n' "${RC01_TEST_LAN_IPADDR:-}" ;;
+                network.lan.gateway) printf '%s\n' "${RC01_TEST_LAN_GATEWAY:-}" ;;
+            esac
+            ;;
         *) : ;;
     esac
 }
@@ -21,7 +28,7 @@ uci() {
 
 
 class DHCPDefaultsTests(unittest.TestCase):
-    def run_defaults(self, board="xiaomi,be10000"):
+    def run_defaults(self, board="xiaomi,be10000", lan_proto="", lan_ipaddr="", lan_gateway=""):
         source = SOURCE.read_text()
         self.assertEqual(source.count(". /lib/functions.sh"), 1)
         source = source.replace(". /lib/functions.sh", STUBS)
@@ -34,7 +41,14 @@ class DHCPDefaultsTests(unittest.TestCase):
                                    "' \"$*\" >>\"$RC01_TEST_SERVICE_LOG\"\n")
                 service.chmod(0o755)
             source = source.replace("/etc/init.d/", str(work) + "/")
-            env = dict(os.environ, RC01_TEST_BOARD=board, RC01_TEST_SERVICE_LOG=str(log))
+            env = dict(
+                os.environ,
+                RC01_TEST_BOARD=board,
+                RC01_TEST_SERVICE_LOG=str(log),
+                RC01_TEST_LAN_PROTO=lan_proto,
+                RC01_TEST_LAN_IPADDR=lan_ipaddr,
+                RC01_TEST_LAN_GATEWAY=lan_gateway,
+            )
             result = subprocess.run(["sh"], input=source, text=True,
                                     capture_output=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -58,20 +72,44 @@ class DHCPDefaultsTests(unittest.TestCase):
                 self.fail(f"Unexpected UCI operation: {line}")
         return state
 
-    def test_dhcp_client_replaces_old_static_address_route_and_dns(self):
-        state = self.apply_writes(self.run_defaults(), {
-            "network.lan.proto": "static",
-            "network.lan.ipaddr": "192.168.50.3/24",
-            "network.lan.netmask": "255.255.255.0",
-            "network.lan.gateway": "192.168.50.1",
-            "network.lan.dns": ["192.168.50.1"],
-        })
+    def test_dhcp_client_replaces_factory_static_address_without_gateway(self):
+        state = self.apply_writes(
+            self.run_defaults(lan_proto="static", lan_ipaddr="192.168.1.1"),
+            {
+                "network.lan.proto": "static",
+                "network.lan.ipaddr": "192.168.1.1",
+                "network.lan.netmask": "255.255.255.0",
+            },
+        )
         self.assertEqual(state["network.lan.proto"], "dhcp")
         self.assertEqual(state["network.lan.device"], "br-lan")
         self.assertEqual(state["network.lan.hostname"], "RC01")
         self.assertEqual(state["system.@system[0].hostname"], "RC01")
         for option in ("ipaddr", "netmask", "gateway", "dns"):
             self.assertNotIn(f"network.lan.{option}", state)
+
+    def test_configured_static_bypass_lan_is_preserved_across_sysupgrade(self):
+        state = self.apply_writes(
+            self.run_defaults(
+                lan_proto="static",
+                lan_ipaddr="192.168.50.3",
+                lan_gateway="192.168.50.1",
+            ),
+            {
+                "network.lan.proto": "static",
+                "network.lan.ipaddr": "192.168.50.3",
+                "network.lan.netmask": "255.255.255.0",
+                "network.lan.gateway": "192.168.50.1",
+                "network.lan.dns": ["192.168.50.1"],
+            },
+        )
+        self.assertEqual(state["network.lan.proto"], "static")
+        self.assertEqual(state["network.lan.ipaddr"], "192.168.50.3")
+        self.assertEqual(state["network.lan.netmask"], "255.255.255.0")
+        self.assertEqual(state["network.lan.gateway"], "192.168.50.1")
+        self.assertEqual(state["network.lan.dns"], ["192.168.50.1"])
+        self.assertEqual(state["network.lan.device"], "br-lan")
+        self.assertEqual(state["network.lan.hostname"], "RC01")
 
     def test_dhcp_client_does_not_enable_lan_server_wan_or_auto_presets(self):
         state = self.apply_writes(self.run_defaults(), {})

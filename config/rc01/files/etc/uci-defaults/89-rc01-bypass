@@ -3,17 +3,32 @@
 . /lib/functions.sh
 [ "$(board_name)" = xiaomi,be10000 ] || exit 0
 
-# Obtain the LAN management address from the upstream DHCP server.
+# Obtain the LAN management address from the upstream DHCP server on first boot,
+# while preserving an already configured static bypass LAN across sysupgrade.
 # Keep the LAN DHCP server and unattended proxy/VPN services disabled.
-uci -q batch <<'EOF'
-set router-tool.main=settings
-set router-tool.main.auto_network='0'
+lan_proto="$(uci -q get network.lan.proto || true)"
+lan_ipaddr="$(uci -q get network.lan.ipaddr || true)"
+lan_gateway="$(uci -q get network.lan.gateway || true)"
+preserve_static_lan=0
+if [ "$lan_proto" = static ] && [ -n "$lan_ipaddr" ] && [ -n "$lan_gateway" ] &&
+   [ "$lan_ipaddr" != 192.168.1.1 ] && [ "${lan_ipaddr%%/*}" != 192.168.1.1 ]; then
+	preserve_static_lan=1
+fi
+
+if [ "$preserve_static_lan" -eq 0 ]; then
+	uci -q batch <<'EOF'
 set network.lan.proto='dhcp'
-set network.lan.device='br-lan'
 delete network.lan.ipaddr
 delete network.lan.netmask
 delete network.lan.gateway
 delete network.lan.dns
+EOF
+fi
+
+uci -q batch <<'EOF'
+set router-tool.main=settings
+set router-tool.main.auto_network='0'
+set network.lan.device='br-lan'
 set network.lan.hostname='RC01'
 set system.@system[0].hostname='RC01'
 delete network.lan.ip6assign
