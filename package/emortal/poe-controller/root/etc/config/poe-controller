@@ -1,0 +1,11 @@
+config poe 'main'
+	option enabled '1'
+	# Normal logs report transitions once; enable raw diagnostics only if needed.
+	# option debug '0'
+	# Automatic af/at and Class4+ PD detection; no forced power-on.
+	# Set class4plus to 0 only to restrict detection to standard af/at.
+	# option class4plus '1'
+	# The controller uses the board's factory PoE budget and rated supply:
+	# P5 60W (53V/1.25A), P8 105W (53V/2.3A).
+	# list disabled_ports 'lan1'
+	# LuCI writes port_lanN for each LAN; omitted ports default to enabled.

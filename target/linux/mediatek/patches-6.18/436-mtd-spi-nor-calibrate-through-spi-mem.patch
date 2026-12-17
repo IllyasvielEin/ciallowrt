@@ -1,0 +1,45 @@
+From: "SkyLake.Huang" <skylake.huang@mediatek.com>
+Date: Tue, 15 Dec 2026 22:35:55 +0800
+Subject: [PATCH] mtd: spi-nor: calibrate reads through SPI memory operations
+
+Register the SPI NOR read callback and run calibration when the flash
+uses SPI memory operations.
+
+Split from:
+- 436-drivers-mtd-spi-nor-Add-calibration-support-for-spi-.patch
+  7ec7de94c87654e6cc3f8f604b2f65c003f3e5dc
+
+Signed-off-by: SkyLake.Huang <skylake.huang@mediatek.com>
+Signed-off-by: ViKing <viking.yfy@qq.com>
+
+--- a/drivers/mtd/spi-nor/core.c
++++ b/drivers/mtd/spi-nor/core.c
+@@ -3427,6 +3427,18 @@
+ 	return NULL;
+ }
+ 
++static int spi_nor_cal_read(void *priv, u32 *addr, int addrlen, u8 *buf, int readlen)
++{
++	struct spi_nor *nor = (struct spi_nor *)priv;
++
++	nor->reg_proto = SNOR_PROTO_1_1_1;
++	nor->read_proto = SNOR_PROTO_1_1_1;
++	nor->read_opcode = SPINOR_OP_READ;
++	nor->read_dummy = 0;
++
++	return nor->controller_ops->read(nor, *addr, readlen, buf);
++}
++
+ static const struct flash_info *spi_nor_get_flash_info(struct spi_nor *nor,
+ 						       const char *name)
+ {
+@@ -3601,6 +3613,9 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if(nor->spimem)
++		spi_mem_do_calibration(nor->spimem, spi_nor_cal_read, nor);
++
+ 	info = spi_nor_get_flash_info(nor, name);
+ 	if (IS_ERR(info))
+ 		return PTR_ERR(info);

@@ -4,14 +4,14 @@
     "mode": "upstream-merges-with-local-overrides",
     "upstream_url": "https://github.com/VIKINGYFY/immortalwrt",
     "upstream_ref": "owrt",
-    "imported_head": "b947ebeb6e501bc6fce2a0e05407bc836b573bcf",
+    "imported_head": "8207f64cbc57d12b11f78ddb5cd1ddac863f5b1a",
     "acceptance": "integration-candidate; physical acceptance not performed"
   },
   "review": {
-    "local_base": "411b046855b95972b42e9b112fd99881fdee4c22",
-    "inventory": "config/rc01/upstream-audit/20261205.json",
-    "inventory_sha256": "ca37cfa1b67514ad0eeeb25f49c3d4913cf1900c7f5bf984e4ae3f1f077819f9",
-    "completed_unique_commits": 32
+    "local_base": "d4be799263070c78beefb3f30897052e331e002d",
+    "inventory": "config/rc01/upstream-audit/20261217.json",
+    "inventory_sha256": "fd28325a6addfe2dc963e0d45233d97b7d1e8e3b946566358af1e54eecf583cb",
+    "completed_unique_commits": 1023
   },
   "legacy_selection": {
     "path": "config/rc01/upstream-audit/selected-20261114.json",
@@ -65,14 +65,6 @@
       ],
       "reason": "读取bridge私有VLAN状态前验证upper类型",
       "exit_condition": "上游具备等价类型检查后移除"
-    },
-    {
-      "id": "RC01-ARP",
-      "paths": [
-        "target/linux/generic/pending-6.18/151-net-bridge-do-not-send-arp-replies-if-src-and-target.patch"
-      ],
-      "reason": "使用锁内邻居地址快照ha",
-      "exit_condition": "上游使用等价安全快照后移除"
     },
     {
       "id": "RC01-NAND",
@@ -133,16 +125,16 @@
     }
   ],
   "kernel": {
-    "version": "6.18.60",
-    "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.60.tar.xz",
-    "sha256": "3c2f44ef6acc021a7ad444d9a2e6ec1ef488ff09368793d0004a6080f69d621e",
+    "version": "6.18.67",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.67.tar.xz",
+    "sha256": "5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c",
     "cve_2026_98432_stable_fix": "a47406c769f72c070386985488f1c4d057df86b2"
   },
   "wireless": {
     "version": "7.2",
-    "release": 70,
+    "release": 78,
     "sha256": "6ec76a4cb0988b5382b2fc5053610a56ada90b8ef6a5a4f2807cd433badb9454",
-    "release_scope": "Viking b947ebeb6e merged with explicit RC01 local overrides"
+    "release_scope": "Viking 8207f64cbc merged with explicit RC01 local overrides"
   },
   "ath12k_firmware": {
     "url": "https://github.com/VIKINGYFY/ath12k-firmware-ddwrt.git",

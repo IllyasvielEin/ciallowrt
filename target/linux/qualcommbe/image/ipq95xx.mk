@@ -36,6 +36,10 @@ define Device/askey_sbe1v1k
 	DEVICE_ALT0_MODEL := RTQ7300T
 	DEVICE_ALT1_VENDOR := Spectrum
 	DEVICE_ALT1_MODEL := SBE1V1K
+	DEVICE_ALT2_VENDOR := Askey
+	DEVICE_ALT2_MODEL := EBE1V1K
+	DEVICE_ALT3_VENDOR := Spectrum
+	DEVICE_ALT3_MODEL := EBE1V1K
 	DEVICE_DTS_CONFIG := config@rtq7300t-rev0
 	KERNEL_LOADADDR := 0x42200000
 	SOC := ipq9570
@@ -103,7 +107,7 @@ define Device/xiaomi_be7000
 	DEVICE_MODEL := BE7000
 	SOC := ipq9554
 	DEVICE_PACKAGES += ipq-wifi-xiaomi_be7000 \
-		luci-app-xiaomi-control luci-i18n-xiaomi-control-zh-cn
+		luci-app-xiaomi-controller luci-i18n-xiaomi-controller-zh-cn
 	SUPPORTED_DEVICES += xiaomi,be7000
 endef
 TARGET_DEVICES += xiaomi_be7000

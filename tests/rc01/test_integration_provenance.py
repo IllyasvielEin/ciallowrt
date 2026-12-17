@@ -146,8 +146,11 @@ class LocalRepairRegistry(unittest.TestCase):
     def test_wireless_repair_series_has_manifest_and_override_coverage(self):
         sources = json.loads((ROOT / "scripts/rc01-platform-sources.json").read_text())
         repair = json.loads((ROOT / sources["local_repair"]["manifest"]).read_text())
+        upstream = {"923-ath12k-release-datapath-peer-on-station-teardown.patch",
+                    "926-ath12k-filter-unstable-EHT-AP-TxBF-on-5-GHz.patch"}
         expected = {str(path.relative_to(ROOT)) for path in
-                    (ROOT / "package/kernel/mac80211/patches/ath12k").glob("92[3-7]*.patch")}
+                    (ROOT / "package/kernel/mac80211/patches/ath12k").glob("92[3-7]*.patch")
+                    if path.name not in upstream}
         self.assertTrue(expected)
         self.assertLessEqual(expected, {item["path"] for item in repair["patches"]})
         override = next(item for item in sources["local_overrides"]

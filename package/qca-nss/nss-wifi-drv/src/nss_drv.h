@@ -17,6 +17,7 @@
 #include <linux/netdevice.h>
 #include <linux/skbuff.h>
 #include <linux/seq_file.h>
+#include <linux/soc/qcom/qca_ppe.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
@@ -312,8 +313,6 @@ struct nss_msg {
 	dma_addr_t dma;
 	struct mutex lock;
 	struct completion done;
-	/* A timed-out request still owns the buffer. */
-	bool lost;
 };
 
 struct nss_core;
@@ -400,14 +399,15 @@ struct nss_core {
 	/* Only the first SOS from a released image can finish its boot. */
 	spinlock_t state_lock;
 	bool booting;
-	bool running;
+	bool running;		/* The command ring can accept messages. */
+	bool online;		/* Both connection tables are usable. */
 	bool wifili_probed;
 	bool wifili_started;
 	bool mesh_capable;
 	bool clocks_on;
 	/* Asked to run: set and cleared through debugfs, cleared by faults. */
 	bool up;
-	/* Wi-Fi was started on this core, so a restart starts it again. */
+	/* WiFiLi is requested, including for radios that register late. */
 	bool wifi_on;
 	bool faulted;
 	u32 faults;
@@ -573,7 +573,7 @@ void nss_phys_arm_ports(struct nss_core *core);
 void nss_phys_event(struct nss_core *core, unsigned long event,
 		    struct net_device *dev);
 void nss_flow_bind(struct nss_core *core);
-bool nss_flow_is_ours(int ifindex);
+enum qca_ppe_fw_flow nss_flow_takes(struct flow_cls_offload *f);
 int nss_flow_ifnum(struct nss_core *core, int ifindex, u32 *mtu);
 int nss_flow_pppoe_hold(struct nss_core *core, u16 sid, const u8 *server,
 			const u8 *local, int port, u32 mtu, u32 tag);

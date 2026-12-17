@@ -63,8 +63,8 @@ def verify_nand(kernel: Path) -> dict:
 
 def verify_kernel(kernel: Path) -> dict:
     version = (kernel / "Makefile").read_text()
-    for key, value in (("VERSION", "6"), ("PATCHLEVEL", "18"), ("SUBLEVEL", "60")):
-        require(re.search(rf"^{key}\s*=\s*{value}$", version, re.M), "expected prepared Linux 6.18.60")
+    for key, value in (("VERSION", "6"), ("PATCHLEVEL", "18"), ("SUBLEVEL", "67")):
+        require(re.search(rf"^{key}\s*=\s*{value}$", version, re.M), "expected prepared Linux 6.18.67")
     for path, name, pointer in (("net/ipv4/af_inet.c", "inet_sock_destruct", "inet->inet_opt"),
                                 ("net/ipv4/tcp_ipv4.c", "tcp_v4_reqsk_destructor", "inet_rsk(req)->ireq_opt")):
         body = function((kernel / path).read_text(), name)
@@ -86,7 +86,7 @@ def verify_kernel(kernel: Path) -> dict:
     require(pcs.index("qpcs->interface = PHY_INTERFACE_MODE_NA") <
             pcs.index("reset_control_assert(qpcs->xpcs_rstc)"),
             "PCS reconfiguration must invalidate the previous mode before reset")
-    return {"kernel": "6.18.60", "cve_2026_98432_destructors": 2,
+    return {"kernel": "6.18.67", "cve_2026_98432_destructors": 2,
             "pcs_state_commit": "after-success", "pcs_parent_clock": "published-before-CCF"} | nand
 
 

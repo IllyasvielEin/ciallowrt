@@ -9,16 +9,13 @@ DHCP server and refuse the address if they get a reply.
 When proxyarp is enabled, they would go into a loop of requesting an address
 and then NAKing it again.
 
-Refresh for 6.18.60: compare the locked neighbour hardware-address snapshot,
-matching the stable neighbour race fix used by br_arp_send().
-
 Link: https://github.com/openwrt/openwrt/issues/14309
 Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 
 --- a/net/bridge/br_arp_nd_proxy.c
 +++ b/net/bridge/br_arp_nd_proxy.c
-@@ -208,7 +208,10 @@ void br_do_proxy_suppress_arp(struct sk_
+@@ -210,7 +210,10 @@ void br_do_proxy_suppress_arp(struct sk_
  			if ((p && (p->flags & BR_PROXYARP)) ||
  			    (dst && (dst->flags & BR_PROXYARP_WIFI)) ||
  			    br_is_neigh_suppress_enabled(dst, vid)) {
@@ -30,7 +27,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
  					br_arp_send(br, p, skb->dev, sip, tip,
  						    sha, ha, sha, 0, 0);
  				else
-@@ -216,7 +219,6 @@ void br_do_proxy_suppress_arp(struct sk_
+@@ -218,7 +221,6 @@ void br_do_proxy_suppress_arp(struct sk_
  						    sha, ha, sha,
  						    skb->vlan_proto,
  						    skb_vlan_tag_get(skb));

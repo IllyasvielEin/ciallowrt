@@ -131,7 +131,7 @@ def metadata():
                                 "bootstrap": "1.24.13"}
     result["software"]["dnsmasq"] = {"version": value("package/network/services/dnsmasq/Makefile", "PKG_UPSTREAM_VERSION"),
                                      "release": value("package/network/services/dnsmasq/Makefile", "PKG_RELEASE"),
-                                     "zero_length_fix": re.search(r"^From ([0-9a-f]{40}) ", (ROOT / "package/network/services/dnsmasq/patches/010-Fix-zero-length-blockdata-allocation.patch").read_text(), re.M)[1]}
+                                     "zero_length_fix": re.search(r"^From ([0-9a-f]{40}) ", (ROOT / "package/network/services/dnsmasq/patches/015-Return-empty-block-from-blockdata-alloc-zero-len.patch").read_text(), re.M)[1]}
     ipq = "package/firmware/ipq-wifi/Makefile"
     result["software"]["ipq-wifi"] = {"source_commit": value(ipq, "PKG_SOURCE_VERSION"), "release": value(ipq, "PKG_RELEASE"), "source_sha256": value(ipq, "PKG_MIRROR_HASH")}
     result["feeds"] = {}

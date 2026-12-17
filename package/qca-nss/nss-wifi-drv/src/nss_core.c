@@ -475,7 +475,13 @@ static void nss_core_halt(struct nss_core *core)
 	if (!core->loaded)
 		return;
 
-	qca_ppe_fw_carrier_set(core->conduit, NULL);
+	/* Drain the current command and prevent new sends before reset. */
+	scoped_guard(mutex, &core->msg.lock) {
+		guard(spinlock_bh)(&core->state_lock);
+		core->online = false;
+		core->booting = false;
+		core->running = false;
+	}
 	writel(1, core->nphys + NSS_CORE_RESET_CTRL);
 
 	val = readl(core->misc_reset);
@@ -488,17 +494,11 @@ static void nss_core_halt(struct nss_core *core)
 
 	val |= NSS_MISC_RESET_FIRST << NSS_MISC_RESET_SHIFT(core->id);
 	writel(val, core->misc_reset);
+	readl(core->misc_reset);
+	qca_edma_fw_release(core->conduit);
+	qca_ppe_fw_carrier_set(core->conduit, NULL);
 
-	/* Wait out any message or frame already past its running check: the
-	 * rings and the lent table go below.
-	 */
-	scoped_guard(mutex, &core->msg.lock) {
-		scoped_guard(spinlock_bh, &core->state_lock) {
-			core->booting = false;
-			core->running = false;
-		}
-		core->msg.lost = false;
-	}
+	/* Wait out frames already past the running check. */
 	synchronize_net();
 	/* A core in reset cannot be asked to close its ports, and holds
 	 * nothing of theirs in the switch.
@@ -1054,6 +1054,17 @@ static int nss_core_boot(struct nss_core *core)
 	if (ret)
 		goto free;
 
+	ret = qca_edma_fw_claim(core->conduit);
+	if (ret)
+		goto rings;
+
+	/* Withdraw host virtual-port flows before the firmware takes the
+	 * receive queues that carry their exceptions.
+	 */
+	ret = qca_ppe_fw_carrier_set(core->conduit, nss_flow_takes);
+	if (ret)
+		goto edma_release;
+
 	nss_iface_bind(core);
 
 	core->loaded = true;
@@ -1104,7 +1115,9 @@ static int nss_core_boot(struct nss_core *core)
 	nss_pool_configure(core);
 	nss_accel_in_core(core);
 	nss_rps_enable(core);
-	nss_pbuf_pool_add(core, nss_pbuf_bytes);
+	ret = nss_pbuf_pool_add(core, nss_pbuf_bytes);
+	if (ret)
+		goto halt;
 	nss_core_stats_off(core);
 	/* The firmware needs its packet pools before table negotiation. Keep
 	 * flow steering disabled until both families acknowledge the handover.
@@ -1114,12 +1127,13 @@ static int nss_core_boot(struct nss_core *core)
 	if (ret)
 		goto halt;
 
-	ret = qca_ppe_fw_carrier_set(core->conduit, nss_flow_is_ours);
-	if (ret) {
-		dev_err(core->dev, "flows not steered to the firmware: %d\n", ret);
-		goto halt;
+	scoped_guard(spinlock_bh, &core->state_lock) {
+		if (!core->running) {
+			ret = -ETIMEDOUT;
+			goto halt;
+		}
+		core->online = true;
 	}
-
 	nss_bridge_start(core);
 	if (core->pool_adaptive)
 		schedule_delayed_work(&core->pool_work, HZ);
@@ -1127,9 +1141,18 @@ static int nss_core_boot(struct nss_core *core)
 	return 0;
 
 halt:
+	/* A command timeout can stop the processor before a later operation
+	 * reports -ENODEV. Keep the single retry in the boot path.
+	 */
+	if (!READ_ONCE(core->running))
+		ret = -ETIMEDOUT;
 	nss_core_halt(core);
 	return ret;
 
+edma_release:
+	qca_edma_fw_release(core->conduit);
+rings:
+	nss_rings_stop(core);
 free:
 	nss_mem_free_all(core);
 clk:
@@ -1156,11 +1179,11 @@ static int nss_core_boot_retry(struct nss_core *core)
 	flush_work(&core->edma_reset);
 	nss_edma_settle(core);
 
-	if (!READ_ONCE(core->up) || READ_ONCE(core->loaded))
-		return 0;
-
-	scoped_guard(mutex, &core->lock)
+	scoped_guard(mutex, &core->lock) {
+		if (core->online)
+			return 0;
 		ret = nss_core_boot(core);
+	}
 
 	return ret;
 }
@@ -1184,16 +1207,25 @@ void nss_core_stop(struct nss_core *core)
  */
 void nss_core_fault(struct nss_core *core)
 {
-	/* Stop DMA without releasing shared buffers still owned by WLAN. */
-	writel(1, core->nphys + NSS_CORE_RESET_CTRL);
-	readl(core->nphys + NSS_CORE_RESET_CTRL);
+	bool recover;
+
+	/* Only the first fault of a live image owns recovery. During boot
+	 * the caller still holds core->lock and will unwind the image.
+	 */
 	scoped_guard(spinlock_bh, &core->state_lock) {
-		core->booting = false;
+		if (!core->running && !core->booting)
+			return;
+		recover = core->online;
+		core->online = false;
 		core->running = false;
+		core->booting = false;
+		writel(1, core->nphys + NSS_CORE_RESET_CTRL);
+		readl(core->nphys + NSS_CORE_RESET_CTRL);
+		core->faulted = recover;
 	}
 	qca_edma_cpu_queues_to_host(core->conduit);
-	core->faulted = true;
-	schedule_work(&core->restart);
+	if (recover)
+		schedule_work(&core->restart);
 }
 
 /* An authorization message failed. Stop the processor synchronously, but
@@ -1206,8 +1238,6 @@ void nss_core_block(struct nss_core *core)
 	if (!core->loaded)
 		return;
 	dev_err(core->dev, "authorization failed; halting offload until reboot\n");
-	writel(1, core->nphys + NSS_CORE_RESET_CTRL);
-	readl(core->nphys + NSS_CORE_RESET_CTRL);
 	nss_core_fault(core);
 }
 
@@ -1239,13 +1269,15 @@ void nss_core_resume(struct nss_core *core)
 static void nss_core_restart(struct work_struct *work)
 {
 	struct nss_core *core = container_of(work, struct nss_core, restart);
-	bool fault = core->faulted;
+	bool fault;
 	int ret = 0;
 
-	if (fault) {
+	scoped_guard(spinlock_bh, &core->state_lock) {
+		fault = core->faulted;
 		core->faulted = false;
-
-		if (time_after(jiffies, core->fault_window)) {
+	}
+	if (fault) {
+		if (!core->faults || time_after_eq(jiffies, core->fault_window)) {
 			core->faults = 0;
 			core->fault_window = jiffies + NSS_FAULT_WINDOW;
 		}
@@ -1267,14 +1299,18 @@ static void nss_core_restart(struct work_struct *work)
 	}
 
 	nss_edma_settle(core);
-	if (READ_ONCE(core->up) && !READ_ONCE(core->loaded))
+	if (!READ_ONCE(core->up))
+		return;
+	if (!READ_ONCE(core->loaded))
 		ret = nss_core_boot_retry(core);
+	if (ret || !READ_ONCE(core->online))
+		return;
 	/* After a fault the radios' interfaces are registered with the dead
 	 * instance; after a WLAN reset they are about to register again.
 	 */
-	if (!ret && fault)
+	if (fault)
 		nss_wifili_reset(core, false);
-	else if (!ret)
+	else
 		nss_wifili_resume(core);
 
 	/* mac80211 may already hold RTNL while waiting for WLAN recovery.
@@ -1319,8 +1355,11 @@ static int nss_boot_set(void *data, u64 val)
 
 	nss_edma_settle(core);
 	ret = nss_core_boot_retry(core);
-	if (ret)
+	if (ret) {
+		if (!READ_ONCE(core->loaded))
+			WRITE_ONCE(core->up, false);
 		return ret;
+	}
 
 	nss_phys_arm_ports(core);
 	/* The radios' interfaces registered with the last instance. */
@@ -1334,7 +1373,7 @@ static int nss_boot_get(void *data, u64 *val)
 	struct nss_core *core = data;
 
 	guard(mutex)(&core->lock);
-	*val = core->running;
+	*val = core->online;
 
 	return 0;
 }

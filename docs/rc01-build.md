@@ -4,7 +4,7 @@
 
 适用于小米万兆 RC01 / BE10000 / IPQ9570。平台基于 VIKINGYFY/immortalwrt `owrt`，
 合并来源与本地覆盖以 `scripts/rc01-platform-sources.json` 为准；保留上游作者与许可。
-无线固件包含二进制组件。内核为 6.18.60，mac80211 使用 backports 7.2 上游合并及本地生命周期保护，
+无线固件包含二进制组件。内核为 6.18.67，mac80211 使用 backports 7.2 上游合并及本地生命周期保护，
 平台、驱动、无线固件和引导器不随软件 feeds 自动更新。
 
 ## 唯一分区布局

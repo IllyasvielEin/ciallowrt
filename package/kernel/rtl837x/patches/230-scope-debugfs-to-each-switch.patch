@@ -1,0 +1,74 @@
+From: ViKing <viking.yfy@qq.com>
+Date: Wed, 09 Dec 2026 00:00:13 +0800
+Subject: [PATCH] rtl837x: scope debugfs to each switch
+
+Keep debugfs files associated with the switch instance that created
+them.
+
+Refresh of 190-scope-debugfs-to-each-switch.patch ([PATCH] rtl837x: scope debugfs to each switch).
+
+Split from:
+  package/kernel/rtl837x/patches/190-scope-debugfs-to-each-switch-device.patch ([PATCH] rtl837x: scope debugfs to each switch device)
+  package/kernel/rtl837x/patches/100-migrate-local-behavior-to-upstream-regmap.patch ([PATCH] rtl837x: migrate local board and forwarding policy to regmap)
+
+Signed-off-by: ViKing <viking.yfy@qq.com>
+
+--- a/src/rtl837x_dbg.c
++++ b/src/rtl837x_dbg.c
+@@ -55,6 +55,7 @@
+ 	static const struct file_operations _##name##_rw_fops = { \
+ 		.owner = THIS_MODULE, \
+ 		.open = simple_debugfs_open, \
++		.release = single_release, \
+ 		.write = _##name##_rw_write, \
+ 		.read = _##name##_rw_read \
+ 	}
+@@ -792,6 +793,7 @@
+ static const struct file_operations _sds_page_dump_fops = {
+ 	.owner = THIS_MODULE,
+ 	.open = simple_debugfs_open,
++	.release = single_release,
+ 	.read = _sds_page_dump_read
+ };
+ 
+@@ -837,6 +839,7 @@
+ static const struct file_operations _vlan_dump_fops = {
+ 	.owner = THIS_MODULE,
+ 	.open = simple_debugfs_open,
++	.release = single_release,
+ 	.read = _vlan_dump_read
+ };
+ 
+@@ -928,6 +931,7 @@
+ static const struct file_operations _l2uc_dump_fops = {
+ 	.owner = THIS_MODULE,
+ 	.open = simple_debugfs_open,
++	.release = single_release,
+ 	.read = _l2uc_dump_read
+ };
+ 
+@@ -990,6 +994,7 @@
+ static const struct file_operations _port_eee_status_dump_fops = {
+ 	.owner = THIS_MODULE,
+ 	.open = simple_debugfs_open,
++	.release = single_release,
+ 	.read = _port_eee_status_dump_read
+ };
+ 
+@@ -1049,6 +1054,7 @@
+ static const struct file_operations _led_dump_fops = {
+ 	.owner = THIS_MODULE,
+ 	.open = simple_debugfs_open,
++	.release = single_release,
+ 	.read = _led_dump_read
+ };
+ 
+@@ -1056,7 +1062,7 @@
+ {
+ 	char name[64];
+ 
+-	snprintf(name, 64, "rtl837x-%d-ds", priv->ds->index);
++	snprintf(name, sizeof(name), "rtl837x-%s", dev_name(priv->dev));
+ 	priv->debugfs_parent = debugfs_create_dir(name, NULL);
+ 	debugfs_create_file("reg", 0600,
+ 			    priv->debugfs_parent, priv,

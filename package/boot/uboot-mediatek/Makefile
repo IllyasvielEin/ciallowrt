@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_VERSION:=2026.07
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 PKG_HASH:=78e8bfc382fe388f9b55aa1daf8c563522a037779b5d4c349d1415e381f1243e
 PKG_BUILD_DEPENDS:=!(TARGET_ramips||TARGET_mediatek_mt7623):arm-trusted-firmware-tools/host
 PKG_PARALLEL_VARIANTS:=1
@@ -626,6 +626,11 @@ define U-Boot/mt7981_keenetic_kn-1012
   NAME:=Keenetic KN-1012 (chainload)
   BUILD_SUBTARGET:=filogic
   BUILD_DEVICES:=keenetic_kn-1012 netcraze_nc-1012
+  DEFAULT:=y if (TARGET_mediatek_filogic_Default || IB \
+	|| TARGET_mediatek_filogic_DEVICE_keenetic_kn-1012 \
+	|| TARGET_mediatek_filogic_DEVICE_netcraze_nc-1012 \
+	|| TARGET_DEVICE_mediatek_filogic_DEVICE_keenetic_kn-1012 \
+	|| TARGET_DEVICE_mediatek_filogic_DEVICE_netcraze_nc-1012)
   UBOOT_CONFIG:=mt7981_keenetic_kn-1012
   UBOOT_IMAGE:=u-boot.bin
 endef
@@ -788,6 +793,18 @@ define U-Boot/mt7981_openwrt_one-nor
   DEPENDS:=+trusted-firmware-a-mt7981-nor-ddr4
 endef
 
+define U-Boot/mt7981_oray_pgy-x1pro
+  NAME:=Oray PGY-X1Pro
+  BUILD_SUBTARGET:=filogic
+  BUILD_DEVICES:=oray_pgy-x1pro
+  UBOOT_CONFIG:=mt7981_oray_pgy-x1pro
+  UBOOT_IMAGE:=u-boot.fip
+  BL2_BOOTDEV:=spim-nand
+  BL2_SOC:=mt7981
+  BL2_DDRTYPE:=ddr3-1866
+  DEPENDS:=+trusted-firmware-a-mt7981-spim-nand-ddr3-1866
+endef
+
 define U-Boot/mt7981_rfb-spim-nand
   NAME:=MT7981 Reference Board
   BUILD_SUBTARGET:=filogic
@@ -894,28 +911,6 @@ define U-Boot/mt7981_snr_snr-cpe-ax2
   BL2_SOC:=mt7981
   BL2_DDRTYPE:=ddr3
   DEPENDS:=+trusted-firmware-a-mt7981-spim-nand-ddr3
-endef
-
-define U-Boot/mt7981_tplink_wma301-v2
-  NAME:=TP-Link WMA301 v2
-  BUILD_SUBTARGET:=filogic
-  BUILD_DEVICES:=tplink_wma301-v2-ubootmod
-  UBOOT_CONFIG:=mt7981_tplink_wma301-v2
-  UBOOT_IMAGE:=u-boot.fip
-  BL2_BOOTDEV:=wma301-v2-ddr3
-  BL2_SOC:=mt7981
-  DEPENDS:=+trusted-firmware-a-mt7981-wma301-v2-ddr3
-endef
-
-define U-Boot/mt7981_tplink_wma301-v2-256m
-  NAME:=TP-Link WMA301 v2 (256M)
-  BUILD_SUBTARGET:=filogic
-  BUILD_DEVICES:=tplink_wma301-v2-256m-ubootmod
-  UBOOT_CONFIG:=mt7981_tplink_wma301-v2-256m
-  UBOOT_IMAGE:=u-boot.fip
-  BL2_BOOTDEV:=wma301-v2-ddr3
-  BL2_SOC:=mt7981
-  DEPENDS:=+trusted-firmware-a-mt7981-wma301-v2-ddr3
 endef
 
 define U-Boot/mt7981_teralink_tl3020-256mb
@@ -1097,6 +1092,18 @@ define U-Boot/mt7986_jdcloud_re-cp-03
   BL2_SOC:=mt7986
   BL2_DDRTYPE:=ddr4
   DEPENDS:=+trusted-firmware-a-mt7986-emmc-ddr4
+endef
+
+define U-Boot/mt7986_mercusys_h90x-v1
+  NAME:=MERCUSYS Halo H90X v1
+  BUILD_SUBTARGET:=filogic
+  BUILD_DEVICES:=mercusys_h90x-v1-ubi
+  UBOOT_CONFIG:=mt7986_mercusys_h90x-v1
+  UBOOT_IMAGE:=u-boot.fip
+  BL2_BOOTDEV:=spim-nand-ubi
+  BL2_SOC:=mt7986
+  BL2_DDRTYPE:=ddr3
+  DEPENDS:=+trusted-firmware-a-mt7986-spim-nand-ubi-ddr3
 endef
 
 define U-Boot/mt7986_mercusys_mr90x-v1
@@ -1696,6 +1703,7 @@ UBOOT_TARGETS := \
 	mt7981_nokia_ea0326gmp \
 	mt7981_openwrt_one-snand \
 	mt7981_openwrt_one-nor \
+	mt7981_oray_pgy-x1pro \
 	mt7981_rfb-spim-nand \
 	mt7981_rfb-emmc \
 	mt7981_rfb-nor \
@@ -1705,8 +1713,6 @@ UBOOT_TARGETS := \
 	mt7981_qihoo_360t7 \
 	mt7981_qihoo_360t7-ubi \
 	mt7981_snr_snr-cpe-ax2 \
-	mt7981_tplink_wma301-v2 \
-	mt7981_tplink_wma301-v2-256m \
 	mt7981_teralink_tl3020-256mb \
 	mt7981_wavlink_wl-wnt100x3 \
 	mt7981_xiaomi_mi-router-ax3000t \
@@ -1721,6 +1727,7 @@ UBOOT_TARGETS := \
 	mt7986_bananapi_bpi-r3-mini-snand \
 	mt7986_glinet_gl-mt6000 \
 	mt7986_jdcloud_re-cp-03 \
+	mt7986_mercusys_h90x-v1 \
 	mt7986_mercusys_mr90x-v1 \
 	mt7986_netcore_n60 \
 	mt7986_netcore_n60-pro \

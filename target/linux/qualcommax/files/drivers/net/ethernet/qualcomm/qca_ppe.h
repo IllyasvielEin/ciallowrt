@@ -7,6 +7,7 @@
 #include <linux/bitmap.h>
 #include <linux/cleanup.h>
 #include <linux/mutex.h>
+#include <linux/qca_edma.h>
 #include <linux/units.h>
 #include <linux/regmap.h>
 #include <linux/rhashtable.h>
@@ -15,6 +16,7 @@
 #include <linux/types.h>
 #include <linux/wait.h>
 #include <linux/io.h>
+#include <linux/soc/qcom/qca_ppe.h>
 #include <net/dsa.h>
 
 #define QCA_PPE_MAX_PORTS		8
@@ -383,9 +385,13 @@
 /* Service-code tables.  These offsets are the HPPE SSDK layout: the
  * egress table is eight bytes per entry, unlike the ingress tables. */
 #define PPE_SERVICE_TBL(idx)		(PPE_IVLAN_BASE + 0x6000 + (idx) * 0x10)
+#define PPE_SC_BYP_FLOW_LOOKUP		BIT(5)
+#define PPE_SC_BYP_FLOW_ACTION		BIT(6)
+#define PPE_SC_BYP_FLOW_SERVICE_CODE	BIT(14)
 
 #define PPE_IN_L2_SERVICE_TBL(idx)	(PPE_L2_BASE + 0x4000 + (idx) * 0x10)
 #define PPE_IN_L2_SERVICE_DST_VALID	BIT(0)
+#define PPE_IN_L2_SERVICE_DST_PORT	GENMASK(4, 1)
 #define PPE_IN_L2_SERVICE_BYPASS	GENMASK(29, 6)
 #define PPE_IN_L2_SERVICE_FAKE_MAC_DROP_BYP	BIT(21)
 
@@ -487,8 +493,11 @@
 #define   PPE_ACL_CVID			GENMASK(11, 0)	/* w0; range min */
 #define   PPE_ACL_CPCP			GENMASK(18, 16)	/* w0 */
 #define   PPE_ACL_CDEI			BIT(19)		/* w0 */
+#define   PPE_ACL_HPPE_SVID		GENMASK(31, 20)	/* w0 */
 #define   PPE_ACL_CTAG_FMT		GENMASK(6, 4)	/* w1 */
 #define   PPE_ACL_STAG_FMT		GENMASK(9, 7)	/* w1 */
+#define   PPE_ACL_HPPE_VSI		GENMASK(14, 10)	/* w1 */
+#define   PPE_ACL_HPPE_VSI_VALID	BIT(15)		/* w1 */
 /* The tag-format fields hold one frame format, not a bitmap of the formats a
  * key accepts: a key naming both the tagged and the priority-tagged encoding
  * matches neither.
@@ -513,6 +522,8 @@
 #define   PPE_ACL_L3_DSCP		GENMASK(31, 24)	/* w0 */
 #define   PPE_ACL_FIRST_FRAG		BIT(0)		/* w1 */
 #define   PPE_ACL_TCP_FLAGS		GENMASK(6, 1)	/* w1 */
+#define   PPE_ACL_IP4_OPTIONS		BIT(7)		/* w1 */
+#define   PPE_ACL_IP6_EXTENSIONS	GENMASK(14, 10)	/* w1 */
 #define   PPE_ACL_L3_TTL		GENMASK(9, 8)	/* w1: 0, 1, 255, other */
 #define     PPE_ACL_TTL_255		2
 #define   PPE_ACL_L3_FRAG		BIT(16)		/* w1 */
@@ -579,7 +590,11 @@
 /* The tag edit spans the action words and the C-tag priority straddles a word
  * boundary, so these are written by bit offset.
  */
+#define   PPE_ACL_ACT_BYPASS_EG_VSI	BIT(26)		/* word 0 */
 #define   PPE_ACL_ACT_CVID_EN_OFF	64
+#define   PPE_ACL_ACT_SVID_EN_OFF	50
+#define   PPE_ACL_ACT_STAG_FMT_OFF	51
+#define   PPE_ACL_ACT_SVID_OFF		52
 #define   PPE_ACL_ACT_CTAG_FMT_OFF	65
 #define   PPE_ACL_ACT_CVID_OFF		66
 #define   PPE_ACL_ACT_VID_LEN		12
@@ -1362,6 +1377,8 @@
 #define PPE_EG_UNMODIFIED		2
 
 #define PPE_MAX_SERVICE_CODES		256
+/* PPE-to-host flows use EDMA queues 16–27, including while NSS runs. */
+#define PPE_SC_HOST_FLOW		17
 #define PPE_MAX_CPU_CODES		256
 #define PPE_MAX_VPORT			256
 
@@ -1390,6 +1407,7 @@ struct ppe_data {
 	u8 num_ports;
 	u8 num_gmacs;
 	u8 mru_mtu_ctrl_stride;
+	u8 first_vport;
 	u8 loopback_port;
 	u8 bm_phy_end;
 	u8 bm_internal_start;
@@ -1648,16 +1666,45 @@ struct ppe_sb_occ {
 	u32 max;
 };
 
-/* RTL9303 transports an external DSA user port over the PPE conduit as a
- * private outer 802.1ad VLAN. Keep one routed VSI/XLT pair per service VID so
- * the ingress tag can be removed for L3 parsing and restored for CPU misses.
+/* A private 802.1ad service tag identifies a downstream DSA user port.
+ * Give each service and customer VID pair its own routed VSI and restore
+ * its tags for packets delivered to the CPU.
  */
 struct ppe_dsa_service {
 	u16 vid;
+	u16 cvid;
 	u32 refs;
 	s8 port;
 	s8 vsi;
 	s16 xlt;
+};
+
+struct ppe_vp;
+
+/* Match the packet as it enters the virtual port, before any PPE edits. */
+struct ppe_vp_key {
+	union {
+		__be32 v4[2];
+		struct in6_addr v6[2];
+	} addr;
+	__be16 port[2];
+	u8 proto;
+	u8 v6;
+	u8 vp;
+	u8 pad;
+};
+
+struct ppe_vp_flow {
+	struct hlist_node node;
+	unsigned long hold;
+	unsigned long pass;
+	struct ppe_vp_key key;
+};
+
+struct ppe_vp_cache {
+	struct ppe_vp_key key;
+	struct ppe_vp_flow *f;
+	unsigned int gen;
 };
 
 struct qca_ppe_priv {
@@ -1751,7 +1798,7 @@ struct qca_ppe_priv {
 	struct ppe_flow_failure flow_failures[PPE_FLOW_FAILURE_HISTORY];
 	u32 flow_hw_errors[6];
 	/* Which devices the NSS firmware forwards to, while it runs. */
-	bool (__rcu *fw_carries)(int ifindex);
+	enum qca_ppe_fw_flow (__rcu *fw_takes)(struct flow_cls_offload *f);
 	u32 flow_offloaded;
 	u32 flow_reinstalled;
 	u32 flow_destroy_miss;
@@ -1840,11 +1887,22 @@ struct qca_ppe_priv {
 	u8 trunk_backup;
 	u32 trunk_hash;
 	struct qca_ppe_bridge_vsi bridges[QCA_PPE_MAX_BRIDGES];
+	/* Virtual bridge ports and their flow hash, updated under flow_lock. */
+	struct ppe_vp __rcu *vp[PPE_MAX_VPORT];
+	struct hlist_head *vp_hash;
+	struct ppe_vp_cache __percpu *vp_cache;
+	unsigned int vp_next;
+	u32 vp_hash_mask;
+	unsigned int vp_gen;
+	bool vp_stopped;
+	struct notifier_block vp_nb;
 	struct qca_ppe_vlan_entry vlans[PPE_VSI_MAX];
 	struct net_device *port_br_dev[QCA_PPE_MAX_PORTS];
 	u32 vlan_filtering;
 	struct notifier_block netdev_nb;
 	struct notifier_block flow_switchdev_nb;
+	struct notifier_block bridge_acl_fdb_nb;
+	struct delayed_work bridge_acl_fdb_work;
 	u16 port_pvid[QCA_PPE_MAX_PORTS];
 	struct clk *ppe_clk;
 	struct clk *port_rx_clk[QCA_PPE_MAX_PORTS];
@@ -2030,6 +2088,23 @@ int qca_ppe_port_vlan_del(struct dsa_switch *ds, int port,
 
 void ppe_flow_init(struct qca_ppe_priv *priv);
 void ppe_flow_excep_init(struct qca_ppe_priv *priv);
+void ppe_flow_tx_service_init(struct qca_ppe_priv *priv);
+void ppe_qm_host_flow_init(struct qca_ppe_priv *priv);
+struct qca_ppe_bridge_vsi *bridge_vsi_find(struct qca_ppe_priv *priv,
+					  struct net_device *br_dev);
+void ppe_port_vsi_set(struct qca_ppe_priv *priv, int port, u32 vsi);
+void ppe_port_mru_mtu_set(struct qca_ppe_priv *priv, int port, u32 frame_size);
+int ppe_vp_init(struct qca_ppe_priv *priv);
+void ppe_vp_stop(struct qca_ppe_priv *priv);
+void ppe_vp_exit(struct qca_ppe_priv *priv);
+void ppe_vp_bridge_up(struct qca_ppe_priv *priv, struct net_device *br_dev);
+void ppe_vp_bridge_down(struct qca_ppe_priv *priv, struct net_device *br_dev);
+void ppe_vp_debugfs_init(struct qca_ppe_priv *priv);
+int ppe_vp_ingress(struct qca_ppe_priv *priv, int ifindex, int *port, u8 *id);
+void ppe_vp_flow_add(struct qca_ppe_priv *priv, struct ppe_vp_flow *f);
+void ppe_vp_flow_del(struct qca_ppe_priv *priv, struct ppe_vp_flow *f);
+void ppe_flow_drop_vp(struct qca_ppe_priv *priv, u8 vp);
+bool ppe_vp_rx(struct dsa_switch *ds, struct sk_buff *skb, u32 port);
 void ppe_qm_pri_map_init(struct qca_ppe_priv *priv);
 void ppe_flow_qos_init(struct qca_ppe_priv *priv);
 int ppe_flow_op(struct qca_ppe_priv *priv, u32 op_type,
@@ -2052,6 +2127,16 @@ void ppe_debugfs_exit(struct qca_ppe_priv *priv);
 
 void ppe_acl_init(struct qca_ppe_priv *priv);
 void ppe_acl_exit(struct qca_ppe_priv *priv);
+struct flow_rule;
+struct ppe_acl_group;
+struct ppe_acl_group *ppe_acl_bridge_add(struct qca_ppe_priv *priv,
+					 struct flow_rule *rule, int in, int out,
+					 u16 rx_vid, u16 tx_vid, u16 rx_cvid, u16 tx_cvid,
+					 int access_vsi, u32 mtu, const struct ethhdr *eth);
+void ppe_acl_bridge_del(struct qca_ppe_priv *priv, struct ppe_acl_group *group);
+int ppe_acl_bridge_counters(struct qca_ppe_priv *priv,
+			    const struct ppe_acl_group *group,
+			    u64 *packets, u64 *bytes);
 int qca_ppe_cls_flower_add(struct dsa_switch *ds, int port,
 			   struct flow_cls_offload *cls, bool ingress);
 int qca_ppe_cls_flower_del(struct dsa_switch *ds, int port,

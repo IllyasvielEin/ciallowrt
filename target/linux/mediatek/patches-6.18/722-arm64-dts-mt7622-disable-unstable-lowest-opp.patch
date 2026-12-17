@@ -1,0 +1,43 @@
+From: Jip de Beer <gpk6x3591g0l@opayq.com>
+Date: Tue, 15 Dec 2026 22:35:55 +0800
+Subject: [PATCH] arm64: dts: mediatek: disable the lowest MT7622 CPU OPP
+
+Drop the erroneous lowest frequency directly. Enabling the intended 300
+MHz point can hang the RT3200 and E8450 during reboot.
+
+Merged from:
+- 721-dts-mt7622-mediatek-fix-300mhz.patch
+  [PATCH] mediatek mt7622: fix 300mhz typo in dts
+- 722-remove-300MHz-to-prevent-freeze.patch
+  d0d6b8e1833c587d0c50cac4f6324aa93b0bc8fc
+
+Signed-off-by: Jip de Beer <gpk6x3591g0l@opayq.com>
+Signed-off-by: Fritz D. Ansel <fdansel@yandex.ru>
+Signed-off-by: John Audia <therealgraysky@proton.me>
+Signed-off-by: ViKing <viking.yfy@qq.com>
+
+--- a/arch/arm64/boot/dts/mediatek/mt7622.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt7622.dtsi
+@@ -23,11 +23,17 @@
+ 	cpu_opp_table: opp-table {
+ 		compatible = "operating-points-v2";
+ 		opp-shared;
+-		opp-300000000 {
+-			opp-hz = /bits/ 64 <30000000>;
+-			opp-microvolt = <950000>;
+-		};
+-
++		/* Due to the bug described at the link below, remove the 300 MHz clock to avoid a low
++		 * voltage condition that can cause a hang when rebooting the RT3200/E8450.
++		 *
++		 * https://forum.openwrt.org/t/belkin-rt3200-linksys-e8450-wifi-ax-discussion/94302/1490
++		 *
++		 * opp-300000000 {
++		 *	opp-hz = /bits/ 64 <300000000>;
++		 *	opp-microvolt = <950000>;
++		 * };
++		 *
++		 */
+ 		opp-437500000 {
+ 			opp-hz = /bits/ 64 <437500000>;
+ 			opp-microvolt = <1000000>;

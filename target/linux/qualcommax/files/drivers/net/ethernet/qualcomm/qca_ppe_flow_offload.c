@@ -118,6 +118,8 @@ struct ppe_flow_entry {
 	enum ppe_flow_state state;
 	struct rhash_head node;
 	struct list_head list;
+	struct ppe_vp_flow vpf;
+	struct rcu_head rcu;
 	struct flow_block *block;
 	unsigned long cookie;
 	u32 index;
@@ -134,6 +136,11 @@ struct ppe_flow_entry {
 	bool bridge;
 	int bridge_ifindex;
 	int bridge_iif, bridge_oif;
+	struct ppe_acl_group *bridge_acl;
+	struct ethhdr bridge_eth;
+	u16 bridge_rx_svid, bridge_tx_svid;
+	u16 bridge_rx_cvid, bridge_tx_cvid;
+	u16 bridge_vid;
 	bool steer;
 	int fw_ifindex;
 	u32 host_index;
@@ -196,12 +203,12 @@ static int ppe_offload_entries_show(struct seq_file *s, void *data)
 	struct qca_ppe_priv *priv = s->private;
 	struct ppe_flow_entry *entry;
 
-	seq_puts(s, "cookie index src_if iport oport ivid ovid dsa_service dsa_vid "
-		 "nexthop nh_type nh_port nh_stag_fmt nh_svid nh_ctag_fmt nh_cvid "
-		 "l3_if eg_l3_if uplink in_uplink packets bytes nh_words "
-		 "sw_sc hw_read hw_sc fwd port_valid stats_read "
-		 "bridge bridge_ifindex hw_fwd bridge_port "
-		 "hw_bridge_port hw_src_if_valid hw_src_if\n");
+	seq_puts(s, "cookie index src_if iport oport ivid ovid dsa_service dsa_vid ");
+	seq_puts(s, "nexthop nh_type nh_port nh_stag_fmt nh_svid nh_ctag_fmt nh_cvid ");
+	seq_puts(s, "l3_if eg_l3_if uplink in_uplink packets bytes nh_words ");
+	seq_puts(s, "sw_sc hw_read hw_sc fwd port_valid stats_read ");
+	seq_puts(s, "bridge bridge_ifindex hw_fwd bridge_port hw_bridge_port hw_src_if_valid hw_src_if ");
+	seq_puts(s, "acl_rx_svid acl_tx_svid\n");
 
 	guard(mutex)(&priv->flow_lock);
 	list_for_each_entry(entry, &priv->flow_list, list) {
@@ -220,9 +227,15 @@ static int ppe_offload_entries_show(struct seq_file *s, void *data)
 				dsa_vid = priv->dsa_service[entry->dsa_service].vid;
 		}
 
-		stats_ret = ppe_flow_entry_age(priv, entry);
-		if (stats_ret >= 0)
-			stats_ret = ppe_flow_counter_read(priv, entry->index, &packets, &bytes);
+		if (entry->bridge_acl) {
+			stats_ret = ppe_acl_bridge_counters(priv, entry->bridge_acl,
+							    &packets, &bytes);
+		} else {
+			stats_ret = ppe_flow_entry_age(priv, entry);
+			if (stats_ret >= 0)
+				stats_ret = ppe_flow_counter_read(priv, entry->index,
+								  &packets, &bytes);
+		}
 		seq_printf(s, "%lx %u %u %u %u %u %u %d %u %d ",
 			   entry->cookie, entry->index, entry->src_if,
 			   entry->iport, entry->oport,
@@ -256,7 +269,7 @@ static int ppe_offload_entries_show(struct seq_file *s, void *data)
 		else
 			for (i = 0; i < PPE_NEXTHOP_WORDS; i++)
 				seq_printf(s, "%s%08x", i ? ":" : "", words[i]);
-		hw_ret = entry->bridge ?
+		hw_ret = entry->bridge && !entry->bridge_acl ?
 			 (stats_ret ? stats_ret :
 			  ppe_flow_entry_read(priv, entry->index, hw, entry->nwords)) :
 			 -EOPNOTSUPP;
@@ -270,7 +283,7 @@ static int ppe_offload_entries_show(struct seq_file *s, void *data)
 			   (u32)ppe_entry_get(entry->words, PPE_FLOW_E_PORT_VALID_OFF,
 					      PPE_FLOW_E_PORT_VALID_LEN));
 		seq_printf(s, " %d", stats_ret);
-		seq_printf(s, " %u %d %u %u %u %u %u\n", entry->bridge,
+		seq_printf(s, " %u %d %u %u %u %u %u %u %u\n", entry->bridge,
 			   entry->bridge_ifindex,
 			   hw_ret ? 0 : (u32)ppe_entry_get(hw, PPE_FLOW_E_FWD_TYPE_OFF,
 							 PPE_FLOW_E_FWD_TYPE_LEN),
@@ -281,7 +294,8 @@ static int ppe_offload_entries_show(struct seq_file *s, void *data)
 			   hw_ret ? 0 : (u32)ppe_entry_get(hw, PPE_FLOW_E_SRC_IF_VALID_OFF,
 						 PPE_FLOW_E_SRC_IF_VALID_LEN),
 			   hw_ret ? 0 : (u32)ppe_entry_get(hw, PPE_FLOW_E_SRC_IF_OFF,
-						 PPE_FLOW_E_SRC_IF_LEN));
+							 PPE_FLOW_E_SRC_IF_LEN),
+			   entry->bridge_rx_svid, entry->bridge_tx_svid);
 	}
 
 	return 0;
@@ -652,6 +666,69 @@ static struct net_device *ppe_flow_vlan_upper(struct net_device *dev, u16 vid)
 	return upper && vlan_dev_real_dev(upper) == dev ? upper : NULL;
 }
 
+static int ppe_flow_dsa_vlan_mac(int ifindex, u16 vid,
+				 const struct flow_offload_tuple *route, u8 *addr)
+{
+	struct net_device *dev, *upper;
+
+	guard(rcu)();
+	dev = __dev_get_by_index(&init_net, ifindex);
+	if (!dev || !dsa_user_dev_check(dev))
+		return -EOPNOTSUPP;
+
+	if (route) {
+		const u16 access = BRIDGE_VLAN_INFO_PVID | BRIDGE_VLAN_INFO_UNTAGGED;
+		struct net_device *master = netdev_master_upper_dev_get_rcu(dev);
+		struct bridge_vlan_info info;
+		u16 proto, bridge_vid;
+		bool vlan;
+
+		ASSERT_RTNL();
+		upper = route->route_cache->dev;
+		vlan = is_vlan_dev(upper);
+		if (!master || !netif_is_bridge_master(master) || !br_vlan_enabled(master) ||
+		    br_mst_enabled(master) || br_vlan_get_proto(master, &proto) ||
+		    proto != ETH_P_8021Q || route->out.hw_ifidx != ifindex || route->port_vlans)
+			return -EOPNOTSUPP;
+		if (vlan) {
+			bridge_vid = vlan_dev_vlan_id(upper);
+			if (route->out.ifidx != upper->ifindex ||
+			    ppe_flow_vlan_upper(master, bridge_vid) != upper)
+				return -EOPNOTSUPP;
+		} else if (upper != master || route->out.ifidx != ifindex ||
+			   br_vlan_get_pvid(master, &bridge_vid)) {
+			return -EOPNOTSUPP;
+		}
+
+		if (!bridge_vid || bridge_vid >= VLAN_VID_MASK ||
+		    br_vlan_get_info(master, bridge_vid, &info) ||
+		    !(info.flags & BRIDGE_VLAN_INFO_BRENTRY) ||
+		    (!vlan && (info.flags & access) != access) ||
+		    br_vlan_get_info(dev, bridge_vid, &info) ||
+		    br_port_get_stp_state(dev) != BR_STATE_FORWARDING ||
+		    br_port_flag_is_set(dev, BR_PORT_LOCKED) ||
+		    br_fdb_find_port(master, route->out.h_dest, bridge_vid) != dev)
+			return -EOPNOTSUPP;
+
+		/* The L3 device's MAC is used even when the bridge access port
+		 * carries no customer tag and the flowtable has no wire VID.
+		 */
+		if (info.flags & BRIDGE_VLAN_INFO_UNTAGGED) {
+			if (vid || !(info.flags & BRIDGE_VLAN_INFO_PVID))
+				return -EOPNOTSUPP;
+		} else if (vid != bridge_vid || !route->bridge_vlan) {
+			return -EOPNOTSUPP;
+		}
+	} else {
+		upper = ppe_flow_vlan_upper(dev, vid);
+	}
+	if (!upper || !netif_running(upper) || netif_is_bridge_port(upper))
+		return -EOPNOTSUPP;
+
+	ether_addr_copy(addr, upper->dev_addr);
+	return 0;
+}
+
 /* A port behind a QCA8K switch reaches the PPE as one 802.1Q VLAN. In a
  * VLAN-aware bridge the frame's VLAN names the domain; an untagged frame uses
  * the port PVID. A VLAN-unaware bridge and a standalone port use their DSA
@@ -853,16 +930,17 @@ static void ppe_dsa_core_port_put(struct qca_ppe_priv *priv, int port,
 	}
 }
 
-static int ppe_dsa_service_get(struct qca_ppe_priv *priv, int port, u16 vid)
+static int ppe_dsa_service_get(struct qca_ppe_priv *priv, int port, u16 vid, u16 cvid)
 {
 	struct ppe_dsa_service *service;
-	u32 rule, rule_w1, action, action_w1;
+	u32 rule[3], action[3], check;
 	int i, vsi, xlt, ret;
 
 	lockdep_assert_held(&priv->vlan_lock);
 	for (i = 0; i < QCA_PPE_DSA_SERVICE_MAX; i++) {
 		service = &priv->dsa_service[i];
-		if (service->refs && service->port == port && service->vid == vid) {
+		if (service->refs && service->port == port &&
+		    service->vid == vid && service->cvid == cvid) {
 			service->refs++;
 			return i;
 		}
@@ -883,77 +961,95 @@ static int ppe_dsa_service_get(struct qca_ppe_priv *priv, int port, u16 vid)
 		return xlt;
 	}
 	ret = ppe_dsa_core_port_get(priv, port, true);
-	if (ret) {
-		ppe_xlt_idx_free(priv, &xlt);
-		ppe_vsi_free(priv, vsi);
-		return ret;
-	}
+	if (ret)
+		goto err_xlt;
 	/* A flow miss leaves through the CPU port. It must emit the private
 	 * service tag as an S-tag before the RTL9303 receive tagger sees it.
 	 */
 	ret = ppe_dsa_core_port_get(priv, QCA_PPE_CPU_PORT, false);
-	if (ret) {
-		ppe_dsa_core_port_put(priv, port, true);
-		ppe_xlt_idx_free(priv, &xlt);
-		ppe_vsi_free(priv, vsi);
-		return ret;
+	if (ret)
+		goto err_ingress_role;
+
+	/* Restore the received tags on the CPU port before enabling ingress
+	 * translation. The tagger decodes the outer VID and Linux consumes
+	 * the inner tag on the VLAN device.
+	 */
+	action[0] = FIELD_PREP(PPE_EG_XLT_SVID_CMD, PPE_EG_XLT_SVID_ADD) |
+		    FIELD_PREP(PPE_EG_XLT_SVID, vid);
+	if (cvid)
+		action[0] |= FIELD_PREP(PPE_EG_XLT_CVID_CMD, PPE_EG_XLT_CVID_ADD) |
+			     FIELD_PREP(PPE_EG_XLT_CVID, cvid);
+	action[1] = 0;
+	rule[0] = PPE_EG_XLT_VALID | FIELD_PREP(PPE_EG_XLT_PORT_BMP,
+					       BIT(QCA_PPE_CPU_PORT)) |
+		  PPE_EG_XLT_VSI_INCL | FIELD_PREP(PPE_EG_XLT_VSI, vsi) |
+		  PPE_EG_XLT_VSI_VALID |
+		  FIELD_PREP(PPE_EG_XLT_SKEY_FMT, PPE_XLT_SKEY_UNTAGGED);
+	rule[1] = FIELD_PREP(PPE_EG_XLT_CKEY_FMT, PPE_XLT_SKEY_UNTAGGED);
+	ret = regmap_bulk_write(priv->regmap, PPE_EG_XLT_ACTION(xlt), action, 2);
+	if (!ret)
+		ret = regmap_bulk_write(priv->regmap, PPE_EG_XLT_RULE(xlt), rule, 2);
+	if (!ret)
+		ret = regmap_read(priv->regmap, PPE_EG_XLT_RULE(xlt), &check);
+	if (ret || check != rule[0])
+		goto err_rules;
+
+	ppe_vsi_member_set(priv, vsi, BIT(port) | BIT(QCA_PPE_CPU_PORT));
+
+	/* Strip the tag pair for L3 lookup. Set the source L3 interface
+	 * along with the VSI so the flow checks the exact ingress domain.
+	 */
+	action[0] = FIELD_PREP(PPE_XLT_SVID_CMD, PPE_XLT_VID_DELETE);
+	if (cvid)
+		action[0] |= FIELD_PREP(PPE_XLT_CVID_CMD, PPE_XLT_CVID_DEL);
+	action[1] = PPE_XLT_VSI_CMD | FIELD_PREP(PPE_XLT_VSI, vsi) |
+		    PPE_XLT_SRC_INFO_VALID | PPE_XLT_SRC_INFO_L3 |
+		    FIELD_PREP(PPE_XLT_SRC_INFO, vsi);
+	action[2] = 0;
+
+	rule[0] = PPE_XLT_VALID | FIELD_PREP(PPE_XLT_PORT_BMP, BIT(port)) |
+		  FIELD_PREP(PPE_XLT_SKEY_FMT, PPE_XLT_SKEY_TAGGED) |
+		  PPE_XLT_SKEY_VID_INCL | FIELD_PREP(PPE_XLT_SKEY_VID, vid);
+	if (cvid) {
+		rule[1] = FIELD_PREP(PPE_XLT_CKEY_FMT_1, PPE_XLT_CKEY_TAGGED >> 1) |
+			  PPE_XLT_CKEY_VID_INCL |
+			  FIELD_PREP(PPE_XLT_CKEY_VID, cvid);
+	} else {
+		/* The customer format bitmap covers untagged and priority-tagged frames. */
+		rule[0] |= PPE_XLT_CKEY_FMT_0;
+		rule[1] = FIELD_PREP(PPE_XLT_CKEY_FMT_1, PPE_XLT_CKEY_PRIO_TAGGED >> 1);
 	}
+	rule[2] = 0;
+	ret = regmap_bulk_write(priv->regmap, PPE_XLT_ACTION_TBL(xlt), action, 3);
+	if (!ret)
+		ret = regmap_bulk_write(priv->regmap, PPE_XLT_RULE_TBL(xlt), rule, 3);
+	if (!ret)
+		ret = regmap_read(priv->regmap, PPE_XLT_RULE_TBL(xlt), &check);
+	if (ret || check != rule[0])
+		goto err_rules;
 
 	service = &priv->dsa_service[i];
 	service->port = port;
 	service->vid = vid;
+	service->cvid = cvid;
 	service->vsi = vsi;
 	service->xlt = xlt;
 	service->refs = 1;
-
-	/* The routed flow sees the frame after the private S-tag is removed.
-	 * Match only this conduit and VID, require an absent customer tag, and
-	 * assign the dedicated VSI before making the rule visible.
-	 */
-	action = FIELD_PREP(PPE_XLT_SVID_CMD, PPE_XLT_VID_DELETE);
-	regmap_write(priv->regmap, PPE_XLT_ACTION_TBL(xlt), action);
-	/* The routed path must carry the L3 interface selected by the XLT. The
-	 * VSI assignment alone is enough for ordinary VLAN bridge traffic, but
-	 * the CR1000A private RTL9303 service tag otherwise reaches the flow
-	 * lookup without an L3 interface and never matches LAN-to-WAN flows. */
-	action_w1 = PPE_XLT_VSI_CMD | FIELD_PREP(PPE_XLT_VSI, vsi) |
-		    PPE_XLT_SRC_INFO_VALID | PPE_XLT_SRC_INFO_L3 |
-		    FIELD_PREP(PPE_XLT_SRC_INFO, vsi);
-	regmap_write(priv->regmap, PPE_XLT_ACTION_W1(xlt), action_w1);
-
-	rule = PPE_XLT_VALID | FIELD_PREP(PPE_XLT_PORT_BMP, BIT(port)) |
-	       FIELD_PREP(PPE_XLT_SKEY_FMT, PPE_XLT_SKEY_TAGGED) |
-	       PPE_XLT_SKEY_VID_INCL | FIELD_PREP(PPE_XLT_SKEY_VID, vid) |
-	       PPE_XLT_CKEY_FMT_0;
-	/* cfmt=untagged|priority-tagged is three bits split across the two
-	 * hardware rule words. The low bit is CKEY_FMT_0; the high bit belongs in
-	 * RULE_W1 and must not be lost by the final word write. */
-	rule_w1 = FIELD_PREP(PPE_XLT_CKEY_FMT_1, 1);
-	regmap_write(priv->regmap, PPE_XLT_RULE_TBL(xlt), rule);
-	regmap_write(priv->regmap, PPE_XLT_RULE_W1(xlt), rule_w1);
-	regmap_write(priv->regmap, PPE_XLT_RULE_TBL(xlt) + 8, 0);
-
-	/* A flow miss still has to reach the RTL9303 DSA receive path with its
-	 * RX service tag intact. The tagger accepts only the e00 RX namespace
-	 * from the switch; routed hardware hits use the f00 TX namespace in the
-	 * nexthop STAG field below.
-	 */
-	action = FIELD_PREP(PPE_EG_XLT_SVID_CMD, PPE_EG_XLT_SVID_ADD) |
-		  FIELD_PREP(PPE_EG_XLT_SVID,
-			     QCA_PPE_DSA_RX_VID_BASE | (vid & 0xff));
-	regmap_write(priv->regmap, PPE_EG_XLT_ACTION(xlt), action);
-	regmap_write(priv->regmap, PPE_EG_XLT_ACTION_W1(xlt), 0);
-	rule = PPE_EG_XLT_VALID | FIELD_PREP(PPE_EG_XLT_PORT_BMP,
-					     BIT(QCA_PPE_CPU_PORT)) |
-	       PPE_EG_XLT_VSI_INCL | FIELD_PREP(PPE_EG_XLT_VSI, vsi) |
-	       PPE_EG_XLT_VSI_VALID | FIELD_PREP(PPE_EG_XLT_SKEY_FMT,
-						  PPE_XLT_SKEY_UNTAGGED);
-	regmap_write(priv->regmap, PPE_EG_XLT_RULE(xlt), rule);
-	regmap_write(priv->regmap, PPE_EG_XLT_RULE_W1(xlt),
-		     FIELD_PREP(PPE_EG_XLT_CKEY_FMT, PPE_XLT_SKEY_UNTAGGED));
-
-	ppe_vsi_member_set(priv, vsi, BIT(port) | BIT(QCA_PPE_CPU_PORT));
 	return i;
+
+err_rules:
+	i = xlt;
+	ppe_xlt_idx_free(priv, &xlt);
+	ppe_eg_xlt_clear(priv, i);
+	ppe_dsa_core_port_put(priv, QCA_PPE_CPU_PORT, false);
+	ret = ret ?: -EIO;
+err_ingress_role:
+	ppe_dsa_core_port_put(priv, port, true);
+err_xlt:
+	if (xlt >= 0)
+		ppe_xlt_idx_free(priv, &xlt);
+	ppe_vsi_free(priv, vsi);
+	return ret;
 }
 
 static void ppe_dsa_service_put(struct qca_ppe_priv *priv, int index)
@@ -967,8 +1063,8 @@ static void ppe_dsa_service_put(struct qca_ppe_priv *priv, int index)
 
 	xlt = service->xlt;
 	port = service->port;
-	ppe_eg_xlt_clear(priv, xlt);
 	ppe_xlt_idx_free(priv, &xlt);
+	ppe_eg_xlt_clear(priv, service->xlt);
 	ppe_vsi_free(priv, service->vsi);
 	ppe_dsa_core_port_put(priv, QCA_PPE_CPU_PORT, false);
 	ppe_dsa_core_port_put(priv, port, true);
@@ -1300,7 +1396,7 @@ static int ppe_flow_vlan_uplink_get(struct qca_ppe_priv *priv, int iport,
  * index keeps the two in step without a second allocator.
  */
 static int ppe_flow_alloc_ingress(struct qca_ppe_priv *priv, int iport,
-				  u16 vid, bool dsa_service,
+				  u16 vid, u16 service_vid,
 				  const u8 *ingress_mac,
 				  struct ppe_flow_entry *entry)
 {
@@ -1318,10 +1414,10 @@ static int ppe_flow_alloc_ingress(struct qca_ppe_priv *priv, int iport,
 	 * bridge VLAN classifies gets an uplink here, before any flow egresses
 	 * it.
 	 */
-	ret = dsa_service ? -ENOENT : ppe_uplink_find(priv, iport, vid);
+	ret = service_vid ? -ENOENT : ppe_uplink_find(priv, iport, vid);
 	if (ret >= 0) {
 		priv->uplink[ret].ref++;
-	} else if (!dsa_service && vid &&
+	} else if (!service_vid && vid &&
 		   ppe_flow_ingress_vsi(priv, iport, vid) < 0) {
 		ret = ppe_flow_vlan_uplink_get(priv, iport, vid);
 		if (ret < 0)
@@ -1334,8 +1430,8 @@ static int ppe_flow_alloc_ingress(struct qca_ppe_priv *priv, int iport,
 		return 0;
 	}
 
-	if (dsa_service) {
-		entry->dsa_service = ppe_dsa_service_get(priv, iport, vid);
+	if (service_vid) {
+		entry->dsa_service = ppe_dsa_service_get(priv, iport, service_vid, vid);
 		if (entry->dsa_service < 0)
 			return entry->dsa_service;
 		vsi = priv->dsa_service[entry->dsa_service].vsi;
@@ -1346,8 +1442,9 @@ static int ppe_flow_alloc_ingress(struct qca_ppe_priv *priv, int iport,
 	}
 
 	entry->src_if = vsi;
-	entry->ivid = dsa_service ? 0 :
-		      vid ? vid : ppe_port_pvid(priv, iport);
+	entry->ivid = vid;
+	if (!vid && !service_vid)
+		entry->ivid = ppe_port_pvid(priv, iport);
 
 	/* The address the packet is sent to is the address of the device that
 	 * routes for this port, which is the bridge when there is one. That
@@ -1359,14 +1456,14 @@ static int ppe_flow_alloc_ingress(struct qca_ppe_priv *priv, int iport,
 		l3dev = dp->user;
 
 	ppe_entry_set(words, PPE_MY_MAC_ADDR_OFF, PPE_MY_MAC_ADDR_LEN,
-		      ether_addr_to_u64(dsa_service && ingress_mac ?
+		      ether_addr_to_u64(service_vid && ingress_mac ?
 					 ingress_mac : l3dev->dev_addr));
 	ppe_entry_set(words, PPE_MY_MAC_VALID_OFF, PPE_MY_MAC_VALID_LEN, 1);
 
 	ret = ppe_res_get(priv->my_mac, PPE_MY_MAC_ENTRIES, words,
 			  PPE_MY_MAC_WORDS);
 	if (ret < 0) {
-		if (dsa_service)
+		if (service_vid)
 			ppe_dsa_service_put(priv, entry->dsa_service);
 		entry->dsa_service = -1;
 		return ret;
@@ -1412,7 +1509,7 @@ static void ppe_flow_retire(struct qca_ppe_priv *priv,
 
 	if (!ret) {
 		ppe_flow_binding_put(priv, entry);
-		kfree(entry);
+		kfree_rcu(entry, rcu);
 		return;
 	}
 	/* No packet path or dying flowtable may retain the entry or a netdev.
@@ -1430,6 +1527,7 @@ static void ppe_flow_retire(struct qca_ppe_priv *priv,
 static void ppe_flow_unpublish(struct qca_ppe_priv *priv,
 			       struct ppe_flow_entry *entry)
 {
+	ppe_vp_flow_del(priv, &entry->vpf);
 	rhashtable_remove_fast(&priv->flow_table, &entry->node,
 			       ppe_flow_ht_params);
 	list_del(&entry->list);
@@ -1501,7 +1599,18 @@ void ppe_flow_purge_bridge_port(struct qca_ppe_priv *priv, int port)
 
 	lockdep_assert_held(&priv->flow_lock);
 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
-		if (entry->bridge && (entry->iport == port || entry->oport == port))
+		if ((entry->bridge || entry->vpf.key.vp) &&
+		    (entry->iport == port || entry->oport == port))
+			ppe_flow_drop(priv, entry);
+}
+
+void ppe_flow_drop_vp(struct qca_ppe_priv *priv, u8 vp)
+{
+	struct ppe_flow_entry *entry, *tmp;
+
+	lockdep_assert_held(&priv->flow_lock);
+	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
+		if (entry->vpf.key.vp == vp)
 			ppe_flow_drop(priv, entry);
 }
 
@@ -1518,20 +1627,100 @@ static void ppe_flow_drop_bridge_dev(struct qca_ppe_priv *priv,
 			ppe_flow_drop(priv, entry);
 }
 
+static bool ppe_flow_acl_fdb_valid(const struct ppe_flow_entry *entry,
+				   const struct ethhdr *eth)
+{
+	struct net_device *bridge, *src, *dst;
+	struct bridge_vlan_info rx, tx;
+	u16 proto, vid = entry->bridge_vid;
+	u16 rx_vid = entry->bridge_rx_cvid, tx_vid = entry->bridge_tx_cvid;
+
+	ASSERT_RTNL();
+	bridge = __dev_get_by_index(&init_net, entry->bridge_ifindex);
+	if (!bridge || br_vlan_enabled(bridge) != !!vid)
+		return false;
+	src = br_fdb_find_port(bridge, eth->h_source, vid);
+	dst = br_fdb_find_port(bridge, eth->h_dest, vid);
+	if (!src || src->ifindex != entry->bridge_iif ||
+	    !dst || dst->ifindex != entry->bridge_oif)
+		return false;
+	if (!vid)
+		return true;
+
+	if (br_mst_enabled(bridge) || br_vlan_get_proto(bridge, &proto) || proto != ETH_P_8021Q ||
+	    br_vlan_get_info(src, vid, &rx) || br_vlan_get_info(dst, vid, &tx))
+		return false;
+	if (rx_vid ? rx_vid != vid : !(rx.flags & BRIDGE_VLAN_INFO_PVID))
+		return false;
+	return tx_vid == (tx.flags & BRIDGE_VLAN_INFO_UNTAGGED ? 0 : vid);
+}
+
+static void ppe_flow_bridge_fdb_work(struct work_struct *work)
+{
+	struct qca_ppe_priv *priv = container_of(to_delayed_work(work),
+						struct qca_ppe_priv,
+						bridge_acl_fdb_work);
+	struct ppe_flow_entry *entry, *tmp;
+
+	if (!rtnl_trylock()) {
+		queue_delayed_work(system_unbound_wq, &priv->bridge_acl_fdb_work, 1);
+		return;
+	}
+
+	scoped_guard(mutex, &priv->flow_lock) {
+		guard(mutex)(&priv->vlan_lock);
+		list_for_each_entry_safe(entry, tmp, &priv->flow_list, list) {
+			if (!entry->bridge_acl)
+				continue;
+
+			if (!ppe_flow_acl_fdb_valid(entry, &entry->bridge_eth))
+				ppe_flow_drop(priv, entry);
+		}
+	}
+	rtnl_unlock();
+}
+
+static int ppe_flow_bridge_fdb_event(struct notifier_block *nb,
+				     unsigned long event, void *ptr)
+{
+	struct qca_ppe_priv *priv = container_of(nb, struct qca_ppe_priv,
+						 bridge_acl_fdb_nb);
+	struct switchdev_notifier_fdb_info *info = ptr;
+	struct net_device *dev = switchdev_notifier_info_to_dev(ptr);
+
+	if (event == SWITCHDEV_FDB_DEL_TO_DEVICE &&
+	    !info->is_local && net_eq(dev_net(dev), &init_net))
+		queue_delayed_work(system_unbound_wq, &priv->bridge_acl_fdb_work, 0);
+
+	return NOTIFY_DONE;
+}
+
 static int ppe_flow_switchdev_event(struct notifier_block *nb,
 				    unsigned long event, void *ptr)
 {
 	struct qca_ppe_priv *priv = container_of(nb, struct qca_ppe_priv,
 						 flow_switchdev_nb);
 	struct switchdev_notifier_port_attr_info *info = ptr;
+	struct switchdev_notifier_port_obj_info *obj = ptr;
 	struct net_device *dev = switchdev_notifier_info_to_dev(ptr);
 
-	if (event != SWITCHDEV_PORT_ATTR_SET)
-		return NOTIFY_DONE;
-	switch (info->attr->id) {
-	case SWITCHDEV_ATTR_ID_PORT_STP_STATE:
-	case SWITCHDEV_ATTR_ID_PORT_BRIDGE_FLAGS:
-	case SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING:
+	switch (event) {
+	case SWITCHDEV_PORT_OBJ_ADD:
+	case SWITCHDEV_PORT_OBJ_DEL:
+		if (obj->obj->id != SWITCHDEV_OBJ_ID_PORT_VLAN)
+			return NOTIFY_DONE;
+		break;
+	case SWITCHDEV_PORT_ATTR_SET:
+		switch (info->attr->id) {
+		case SWITCHDEV_ATTR_ID_PORT_STP_STATE:
+		case SWITCHDEV_ATTR_ID_PORT_BRIDGE_FLAGS:
+		case SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING:
+		case SWITCHDEV_ATTR_ID_BRIDGE_VLAN_PROTOCOL:
+		case SWITCHDEV_ATTR_ID_BRIDGE_MST:
+			break;
+		default:
+			return NOTIFY_DONE;
+		}
 		break;
 	default:
 		return NOTIFY_DONE;
@@ -1707,6 +1896,8 @@ static int ppe_flow_netdev_event(struct notifier_block *nb, unsigned long event,
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 	struct ppe_flow_entry *entry, *tmp;
 	struct dsa_port *dp;
+	int lower_ifindex = 0;
+	u16 vid = 0;
 	int i;
 
 	if (event == NETDEV_REGISTER || event == NETDEV_CHANGENAME ||
@@ -1714,6 +1905,13 @@ static int ppe_flow_netdev_event(struct notifier_block *nb, unsigned long event,
 		guard(mutex)(&priv->flow_lock);
 		guard(mutex)(&priv->vlan_lock);
 		ppe_flow_shaper_track(priv, dev, event);
+		return NOTIFY_DONE;
+	}
+
+	if (event == NETDEV_CHANGE && !netif_carrier_ok(dev)) {
+		guard(mutex)(&priv->flow_lock);
+		guard(mutex)(&priv->vlan_lock);
+		ppe_flow_drop_bridge_dev(priv, dev);
 		return NOTIFY_DONE;
 	}
 
@@ -1731,11 +1929,19 @@ static int ppe_flow_netdev_event(struct notifier_block *nb, unsigned long event,
 		return NOTIFY_DONE;
 
 	/* A stacked switch port invalidates the flow when its MTU, address or
-	 * bridge membership changes. The next software packet rebuilds it with
-	 * the new qca-8021q VID and egress size. */
+	 * bridge membership changes. Track those changes on its VLAN upper as
+	 * well, since the hardware rule names the underlying DSA port.
+	 */
+	if (is_vlan_dev(dev)) {
+		lower_ifindex = vlan_dev_real_dev(dev)->ifindex;
+		vid = vlan_dev_vlan_id(dev);
+	}
 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
 		if (entry->icasc == dev->ifindex ||
-		    entry->ocasc == dev->ifindex)
+		    entry->ocasc == dev->ifindex ||
+		    (lower_ifindex &&
+		     ((entry->icasc == lower_ifindex && entry->ivid == vid) ||
+		      (entry->ocasc == lower_ifindex && entry->ovid == vid))))
 			ppe_flow_drop(priv, entry);
 
 	/* WLAN is an egress endpoint rather than a DSA port.  Remove its
@@ -1844,7 +2050,8 @@ static void ppe_flow_purge_ingress(struct qca_ppe_priv *priv,
 	struct ppe_flow_entry *entry, *tmp;
 
 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list) {
-		if (entry->bridge || entry->iport != up->port || entry->ivid != up->vid ||
+		if (entry->bridge || entry->dsa_service >= 0 ||
+		    entry->iport != up->port || entry->ivid != up->vid ||
 		    entry->src_if == up->vsi)
 			continue;
 
@@ -2914,12 +3121,13 @@ static int ppe_flow_alloc_egress(struct qca_ppe_priv *priv,
 		ppe_tbl_write(priv, PPE_IN_NEXTHOP_TBL(ret), words,
 			      PPE_NEXTHOP_WORDS);
 
-	/* The reverse of a flow that egresses PPPoE, or a VLAN of a port no
-	 * bridge classifies, arrives the same way on this port; set the port up
-	 * to route it so that direction offloads too.
+	/* A native VLAN or PPPoE uplink needs ingress classification for its
+	 * reply flow. A downstream DSA VLAN has a private tag pair; its ingress
+	 * rule is installed by ppe_dsa_service_get().
 	 */
 	if (data->pppoe_valid ||
-	    (data->vlan_valid && !priv->port_br_dev[port])) {
+	    (data->vlan_valid && !data->egress_svid_valid &&
+	     !priv->port_br_dev[port])) {
 		odp = dsa_to_port(&priv->ds, port);
 		ret = ppe_uplink_get(priv, port,
 				     data->vlan_valid ? data->vlan_id : 0,
@@ -3090,6 +3298,27 @@ static void ppe_flow_account(struct qca_ppe_priv *priv,
 	rcu_read_unlock();
 }
 
+static int ppe_flow_bridge_acl_stats(struct qca_ppe_priv *priv,
+				     struct ppe_flow_entry *entry)
+{
+	u64 packets, bytes;
+	u32 delta;
+	int ret;
+
+	ret = ppe_acl_bridge_counters(priv, entry->bridge_acl, &packets, &bytes);
+	if (ret)
+		return ret;
+
+	delta = (u32)packets - (u32)entry->packets;
+	if (delta)
+		entry->last_used = jiffies;
+	ppe_flow_account(priv, entry, delta,
+			 (bytes - entry->bytes) & GENMASK_ULL(39, 0));
+	entry->packets = packets;
+	entry->bytes = bytes;
+	return 0;
+}
+
 /* Retire only after the issued mutation completed and the owned identity
  * disappeared. Unknown reads never authorize deletion of a sibling index.
  */
@@ -3102,6 +3331,17 @@ static int ppe_flow_entry_destroy(struct qca_ppe_priv *priv,
 
 	lockdep_assert_held(&priv->flow_lock);
 	lockdep_assert_held(&priv->vlan_lock);
+	if (entry->bridge_acl) {
+		ppe_flow_bridge_acl_stats(priv, entry);
+		ppe_acl_bridge_del(priv, entry->bridge_acl);
+		if (entry->bridge_rx_svid) {
+			ppe_dsa_core_port_put(priv, entry->iport, true);
+			ppe_dsa_core_port_put(priv, QCA_PPE_CPU_PORT, false);
+		} else {
+			ppe_dsa_core_port_put(priv, entry->oport, false);
+		}
+		return 0;
+	}
 	if (priv->flow_stopping) {
 		if (entry->xdev_bound)
 			ppe_flow_slot_clear(priv, entry, entry->index);
@@ -3173,23 +3413,19 @@ void ppe_flow_fw_purge(struct qca_ppe_priv *priv)
 	guard(mutex)(&priv->flow_lock);
 	guard(mutex)(&priv->vlan_lock);
 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list)
-		if (entry->steer || entry->xdev)
+		if (entry->steer || entry->xdev || entry->vpf.key.vp)
 			ppe_flow_drop(priv, entry);
 }
 
-/* Whether the NSS firmware forwards to @dev, which is then not a switch port. */
-static bool ppe_flow_fw_carries(struct qca_ppe_priv *priv,
-				struct net_device *dev)
+static enum qca_ppe_fw_flow ppe_flow_fw_takes(struct qca_ppe_priv *priv,
+					    struct flow_cls_offload *f)
 {
-	bool (*carries)(int ifindex);
-
-	if (ppe_flow_port_by_ifindex(priv, dev->ifindex, NULL, NULL, false) >= 0)
-		return false;
+	enum qca_ppe_fw_flow (*takes)(struct flow_cls_offload *f);
 
 	guard(rcu)();
-	carries = rcu_dereference(priv->fw_carries);
+	takes = rcu_dereference(priv->fw_takes);
 
-	return carries && carries(dev->ifindex);
+	return takes ? takes(f) : QCA_PPE_FW_FLOW_NONE;
 }
 
 /* Encode the flow entry and its host half. The key is always the tuple as the
@@ -3197,7 +3433,7 @@ static bool ppe_flow_fw_carries(struct qca_ppe_priv *priv,
  * in the host entry.
  */
 static void ppe_flow_encode(struct ppe_flow_data *data, bool v6, bool snat,
-				    bool dnat, bool steer,
+				    bool dnat, bool steer, bool host,
 				    u32 destination,
 				    u32 src_if, u32 *fw, u32 *hw)
 {
@@ -3220,6 +3456,9 @@ static void ppe_flow_encode(struct ppe_flow_data *data, bool v6, bool snat,
 		      PPE_FLOW_AGE_MAX);
 	ppe_entry_set(fw, PPE_FLOW_E_PRI_PROFILE_OFF,
 		      PPE_FLOW_E_PRI_PROFILE_LEN, data->priority);
+	if (host)
+		ppe_entry_set(fw, PPE_FLOW_E_SERVICE_CODE_OFF,
+			      PPE_FLOW_E_SERVICE_CODE_LEN, PPE_SC_HOST_FLOW);
 
 	/* NSS performs translation for a steered flow; the native switch
 	 * delivers it unchanged. Wired NAT retains the hardware edit type. */
@@ -3374,25 +3613,22 @@ static bool ppe_flow_local_smac(const u8 *addr)
 	return dev_getbyhwaddr_rcu(&init_net, ARPHRD_ETHER, addr);
 }
 
-/* Direct bridge forwarding has no VLAN editor or tunnel context. Only a
- * common VLAN-unaware bridge with forwarding, unlocked ports is eligible.
+/* Both ports must belong to one bridge and be forwarding and unlocked.
+ * VLAN-aware bridges need per-flow ACL classification.
  * Hold RTNL through publication so topology changes cannot miss a new flow.
  */
 static bool ppe_flow_bridge_endpoint(struct qca_ppe_priv *priv,
 				     struct net_device *dev)
 {
-	struct dsa_port *dp;
-
-	#if IS_ENABLED(CONFIG_CFG80211_HEADERS)
+#if IS_ENABLED(CONFIG_CFG80211_HEADERS)
 	if (dev->ieee80211_ptr)
 		return dev->ieee80211_ptr->iftype == NL80211_IFTYPE_AP;
 #endif
-	dp = dsa_port_from_netdev(dev);
-	return !IS_ERR(dp) && dp->ds == &priv->ds;
+	return ppe_flow_port_by_ifindex(priv, dev->ifindex, NULL, NULL, false) >= 0;
 }
 
-static int ppe_flow_bridge_path(struct qca_ppe_priv *priv,
-				struct net_device *odev, int ingress_ifindex)
+static int ppe_flow_bridge_path(struct qca_ppe_priv *priv, struct net_device *odev,
+				int ingress_ifindex, u16 vid, u16 *bridge_vid)
 {
 	struct net_device *idev, *master;
 	int ifindex = 0;
@@ -3401,6 +3637,8 @@ static int ppe_flow_bridge_path(struct qca_ppe_priv *priv,
 	guard(rcu)();
 	idev = dev_get_by_index_rcu(&init_net, ingress_ifindex);
 	if (!idev || idev == odev ||
+	    !netif_running(idev) || !netif_carrier_ok(idev) ||
+	    !netif_running(odev) || !netif_carrier_ok(odev) ||
 	    !ppe_flow_bridge_endpoint(priv, idev) ||
 	    !ppe_flow_bridge_endpoint(priv, odev) ||
 	    (ppe_dev_is_wifi(idev) && ppe_dev_is_wifi(odev)))
@@ -3408,15 +3646,76 @@ static int ppe_flow_bridge_path(struct qca_ppe_priv *priv,
 	master = netdev_master_upper_dev_get_rcu(idev);
 	if (master && netif_is_bridge_master(master) &&
 	    netdev_master_upper_dev_get_rcu(odev) == master &&
-	    !br_vlan_enabled(master) &&
 	    br_port_get_stp_state(idev) == BR_STATE_FORWARDING &&
 	    br_port_get_stp_state(odev) == BR_STATE_FORWARDING &&
 	    !br_port_flag_is_set(idev, BR_PORT_LOCKED) &&
 	    !br_port_flag_is_set(odev, BR_PORT_LOCKED) &&
 	    !(br_port_flag_is_set(idev, BR_ISOLATED) &&
-	      br_port_flag_is_set(odev, BR_ISOLATED)))
+	      br_port_flag_is_set(odev, BR_ISOLATED))) {
+		*bridge_vid = 0;
+		if (br_vlan_enabled(master)) {
+			if (!vid && br_vlan_get_pvid_rcu(idev, &vid))
+				return 0;
+			if (!vid || vid >= VLAN_VID_MASK)
+				return 0;
+			*bridge_vid = vid;
+		}
 		ifindex = master->ifindex;
+	}
 	return ifindex;
+}
+
+static int ppe_flow_bridge_acl_add(struct qca_ppe_priv *priv,
+				   struct ppe_flow_entry *entry, struct flow_rule *rule,
+				   u16 rx_vid, u16 tx_vid, u32 mtu,
+				   const struct ethhdr *eth)
+{
+	int ret, access_vsi = -1;
+
+	if (!ppe_flow_acl_fdb_valid(entry, eth))
+		return -EAGAIN;
+
+	if (!rx_vid && !entry->bridge_rx_cvid && entry->bridge_tx_cvid) {
+		if (ppe_port_pvid(priv, entry->iport) != entry->bridge_vid)
+			return -EAGAIN;
+		access_vsi = ppe_flow_ingress_vsi(priv, entry->iport, entry->bridge_vid);
+		if (access_vsi < 0)
+			return access_vsi;
+	}
+
+	if (rx_vid) {
+		ret = ppe_dsa_core_port_get(priv, entry->iport, true);
+		if (ret)
+			return ret;
+		ret = ppe_dsa_core_port_get(priv, QCA_PPE_CPU_PORT, false);
+		if (ret) {
+			ppe_dsa_core_port_put(priv, entry->iport, true);
+			return ret;
+		}
+	} else {
+		ret = ppe_dsa_core_port_get(priv, entry->oport, false);
+		if (ret)
+			return ret;
+	}
+
+	entry->bridge_acl = ppe_acl_bridge_add(priv, rule, entry->iport, entry->oport,
+					       rx_vid, tx_vid, entry->bridge_rx_cvid,
+					       entry->bridge_tx_cvid, access_vsi, mtu, eth);
+	if (IS_ERR(entry->bridge_acl)) {
+		ret = PTR_ERR(entry->bridge_acl);
+		entry->bridge_acl = NULL;
+		if (rx_vid) {
+			ppe_dsa_core_port_put(priv, entry->iport, true);
+			ppe_dsa_core_port_put(priv, QCA_PPE_CPU_PORT, false);
+		} else {
+			ppe_dsa_core_port_put(priv, entry->oport, false);
+		}
+		return ret;
+	}
+	entry->bridge_eth = *eth;
+	entry->bridge_rx_svid = rx_vid;
+	entry->bridge_tx_svid = tx_vid;
+	return 0;
 }
 
 static void ppe_bridge_rtnl_unlock(bool locked)
@@ -3468,6 +3767,11 @@ static bool ppe_flow_bridge_key_conflict(struct qca_ppe_priv *priv,
 static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 				    struct flow_cls_offload *f)
 {
+	const struct flow_offload_tuple *tuple = (void *)f->cookie;
+	const struct flow_offload_tuple_rhash *th;
+	const struct flow_offload_tuple *route;
+	const struct net_device *route_dev;
+	const struct flow_offload *flow;
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	struct qca_ppe_priv *priv = fb->priv;
 	u32 fw[PPE_FLOW_ENTRY_WORDS_V6] = {};
@@ -3475,13 +3779,19 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	struct ppe_flow_entry *entry;
 	struct ppe_flow_data data = {};
 	struct flow_action_entry *act;
+	enum qca_ppe_fw_flow owner;
 	bool snat, dnat, v6, steer, bridge_edit = false;
-	bool uplink_in = false;
+	bool vlan_pop = false, uplink_in = false;
 	bool bridge_rtnl __free(ppe_bridge_rtnl) = false;
+	bool routed_bridge_vlan = false, routed_bridge;
 	int i, ret, nfw, nhw, iport, ingress_ifindex, bridge_ifindex = 0;
 	int redirects = 0;
 	int qca_icasc = 0;
+	int acl_port = -1;
 	u16 flow_vid = 0;
+	u16 acl_tx_vid = 0;
+	u16 bridge_vid = 0;
+	u8 vp = 0;
 
 	/* The netdev-down path drains flow work while holding RTNL. Try it
 	 * before flow_lock, rather than waiting in the opposite lock order.
@@ -3496,10 +3806,19 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	}
 	data.bridge = is_valid_ether_addr(data.eth.h_source) &&
 		      !ppe_flow_local_smac(data.eth.h_source);
-	if (data.bridge) {
+	th = container_of(tuple, struct flow_offload_tuple_rhash, tuple);
+	flow = container_of(th, struct flow_offload, tuplehash[tuple->dir]);
+	route = &flow->tuplehash[!tuple->dir].tuple;
+	route_dev = route->route_cache ? route->route_cache->dev : NULL;
+	routed_bridge = !data.bridge && route->xmit_type == FLOW_OFFLOAD_XMIT_DIRECT &&
+			route->bridge_path && route_dev &&
+			(is_vlan_dev(route_dev) || netif_is_bridge_master(route_dev));
+	if (data.bridge || routed_bridge) {
 		if (!rtnl_trylock())
 			return -EAGAIN;
 		bridge_rtnl = true;
+		if (routed_bridge)
+			routed_bridge_vlan = is_vlan_dev(route_dev) || br_vlan_enabled(route_dev);
 	}
 
 	/* Flowtable add work is retried while packets use software forwarding.
@@ -3524,6 +3843,8 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	entry = rhashtable_lookup_fast(&priv->flow_table, &f->cookie,
 				       ppe_flow_ht_params);
 	if (entry) {
+		if (entry->bridge_acl)
+			return 0;
 		ret = ppe_flow_entry_age(priv, entry);
 		if (ret >= 0)
 			return 0;
@@ -3574,33 +3895,35 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 			data.ivid = priv->ul_vid;
 			uplink_in = true;
 		}
+		if (iport < 0 && !data.bridge && !flow_vid &&
+		    !rcu_access_pointer(priv->fw_takes))
+			ppe_vp_ingress(priv, ingress_ifindex, &iport, &vp);
 		if (iport < 0)
 			return ppe_flow_reject(priv, rule, PPE_REJECT_INGRESS_PORT);
 		data.ingress_svid_valid = !!data.ingress_svid;
+		if ((data.bridge || data.ingress_svid_valid) &&
+		    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN) &&
+		    (!flow_vid || flow_vid >= VLAN_VID_MASK ||
+		     vlan_match.mask->vlan_id != VLAN_VID_MASK))
+			return ppe_flow_reject(priv, rule, PPE_REJECT_INGRESS_VLAN);
+		if (!data.bridge && data.ingress_svid_valid && (flow_vid || routed_bridge_vlan) &&
+		    ppe_flow_dsa_vlan_mac(ingress_ifindex, flow_vid,
+					 routed_bridge_vlan ? route : NULL, data.ingress_mac))
+			return ppe_flow_reject(priv, rule, PPE_REJECT_INGRESS_VLAN);
 		data.ingress_mac_valid = data.ingress_svid_valid &&
 					 is_valid_ether_addr(data.ingress_mac);
 	}
 
 	/* An ingress tag is matched by the VSI it is classified into - the
 	 * uplink's tag on a PPPoE port, a bridge VLAN the port is a member
-	 * of - never by the tag itself, which the hardware key cannot hold.
-	 * A tag this driver has no classification for, and a second tag,
-	 * stay in software.
+	 * of, or the customer VLAN on a downstream DSA port. The DSA service
+	 * tag is outside the flowtable's VLAN keys. Two customer tags would
+	 * exceed the classifier's capacity when a service tag is present.
 	 */
-	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CVLAN) ||
-	    (data.ingress_svid_valid &&
-	     flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN)))
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CVLAN))
 		return ppe_flow_reject(priv, rule, PPE_REJECT_INGRESS_VLAN);
-	if (!uplink_in && flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN)) {
-		struct flow_match_vlan match;
-
-		flow_rule_match_vlan(rule, &match);
-		if (match.key->vlan_tpid != htons(ETH_P_8021Q))
-			return ppe_flow_reject(priv, rule, PPE_REJECT_INGRESS_VLAN);
-		data.ivid = match.key->vlan_id;
-	} else if (data.ingress_svid_valid) {
-		data.ivid = data.ingress_svid;
-	}
+	if (!uplink_in && flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN))
+		data.ivid = flow_vid;
 
 	{
 		struct flow_match_control match;
@@ -3661,7 +3984,9 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 			data.vlan_valid = true;
 			break;
 		case FLOW_ACTION_VLAN_POP:
-			bridge_edit = true;
+			if (vlan_pop && data.bridge)
+				return ppe_flow_reject(priv, rule, PPE_REJECT_ACTION);
+			vlan_pop = true;
 			/* Routed egress rebuilds the L2 header from the
 			 * nexthop, which sheds the ingress encapsulation on
 			 * its own.
@@ -3717,19 +4042,36 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	    !is_valid_ether_addr(data.eth.h_source) ||
 	    !is_valid_ether_addr(data.eth.h_dest))
 		return ppe_flow_reject(priv, rule, PPE_REJECT_L2);
-	steer = ppe_flow_fw_carries(priv, data.odev);
+	owner = ppe_flow_fw_takes(priv, f);
+	steer = owner == QCA_PPE_FW_FLOW_INSTALLED &&
+		ppe_flow_port_by_ifindex(priv, data.odev->ifindex, NULL,
+					 NULL, true) < 0;
 	if (steer && data.bridge)
 		return ppe_flow_reject(priv, rule, PPE_REJECT_L2);
 	if (data.bridge) {
-		if (!priv->data->bridge_flow || bridge_edit ||
-		    redirects != 1 || data.ivid || data.vlan_valid || data.pppoe_valid ||
-		    data.ingress_svid_valid || qca_icasc ||
-		    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_VLAN) ||
+		int oport;
+
+		if (!priv->data->bridge_flow || bridge_edit || redirects != 1 ||
+		    data.pppoe_valid || qca_icasc || vlan_pop != !!flow_vid ||
+		    (data.vlan_valid && (!data.vlan_id || data.vlan_id >= VLAN_VID_MASK)) ||
 		    (data.l4proto != IPPROTO_TCP && data.l4proto != IPPROTO_UDP))
 			return ppe_flow_reject(priv, rule, PPE_REJECT_L2);
-		bridge_ifindex = ppe_flow_bridge_path(priv, data.odev, ingress_ifindex);
-		if (!bridge_ifindex)
+		bridge_ifindex = ppe_flow_bridge_path(priv, data.odev, ingress_ifindex,
+						      flow_vid ?: data.vlan_id, &bridge_vid);
+		if (!bridge_ifindex || (!bridge_vid && data.vlan_id != flow_vid))
 			return ppe_flow_reject(priv, rule, PPE_REJECT_L2);
+
+		oport = ppe_flow_port_by_ifindex(priv, data.odev->ifindex,
+						 &acl_tx_vid, NULL, true);
+		if (data.ingress_svid || acl_tx_vid) {
+			if (priv->data->type != PPE_TYPE_IPQ8074 ||
+			    oport < 0 || oport == iport ||
+			    (data.ingress_svid && acl_tx_vid) || data.priority)
+				return ppe_flow_reject(priv, rule, PPE_REJECT_L2);
+			acl_port = oport;
+		} else if (bridge_vid || flow_vid) {
+			return ppe_flow_reject(priv, rule, PPE_REJECT_L2);
+		}
 	}
 
 	switch (data.addr_type) {
@@ -3835,8 +4177,25 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	entry->icasc = data.ingress_svid_valid ? ingress_ifindex : qca_icasc;
 	entry->bridge = data.bridge;
 	entry->bridge_ifindex = bridge_ifindex;
+	entry->bridge_vid = bridge_vid;
 	entry->bridge_iif = data.bridge ? ingress_ifindex : 0;
 	entry->bridge_oif = data.bridge ? data.odev->ifindex : 0;
+
+	if (acl_port >= 0) {
+		entry->src_if = iport;
+		entry->oport = acl_port;
+		entry->ocasc = acl_tx_vid ? data.odev->ifindex : 0;
+		entry->bridge_rx_cvid = flow_vid;
+		entry->bridge_tx_cvid = data.vlan_id;
+		ret = ppe_flow_bridge_acl_add(priv, entry, rule, data.ingress_svid,
+					      acl_tx_vid, data.odev->mtu, &data.eth);
+		if (ret) {
+			ppe_flow_reject(priv, rule, ret == -ENOSPC ?
+					PPE_REJECT_RESOURCE : PPE_REJECT_L2);
+			goto err_free;
+		}
+		goto publish;
+	}
 
 	if (data.bridge) {
 		/* Native L2 mode checks the physical ingress port, not a VSI. */
@@ -3844,7 +4203,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		ret = 0;
 	} else {
 		ret = ppe_flow_alloc_ingress(priv, iport, data.ivid,
-					     data.ingress_svid_valid,
+					     data.ingress_svid,
 					     data.ingress_mac_valid ? data.ingress_mac : NULL,
 					     entry);
 		if (!ret) {
@@ -3862,6 +4221,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		priv->vsi_flow_refs[entry->ingress_vsi]++;
 
 	entry->steer = steer;
+	entry->vpf.key.vp = vp;
 	entry->fw_ifindex = steer ? data.odev->ifindex : 0;
 	if (steer)
 		entry->oport = QCA_PPE_CPU_PORT;
@@ -3874,17 +4234,39 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		goto err_ingress;
 	}
 
-	/* The NSS firmware owns CPU-port receive while it carries flows. It
-	 * does not return the EDMA flow index that ppe_flow_xmit() needs to
-	 * select an external device or a software shaper. Leave these flows
-	 * in software; only firmware companions can use that CPU-port path.
+	/* A rule offered before both directions reach NSS must leave traffic
+	 * on the ordinary receive path until firmware ownership is known.
+	 * Host-owned flows can use the dedicated EDMA return queues.
 	 */
-	if (entry->xdev && rcu_access_pointer(priv->fw_carries)) {
+	if (entry->xdev && owner != QCA_PPE_FW_FLOW_NONE) {
 		ret = ppe_flow_reject(priv, rule, PPE_REJECT_CPU_PATH);
 		goto err_egress;
 	}
 
+	/* Keep shaping and CPU egress on the host for virtual ingress. */
+	if (vp && (entry->xdev ||
+	    (data.l4proto != IPPROTO_TCP && data.l4proto != IPPROTO_UDP))) {
+		ret = ppe_flow_reject(priv, rule, PPE_REJECT_CPU_PATH);
+		goto err_egress;
+	}
+	if (vp) {
+		struct ppe_vp_key *key = &entry->vpf.key;
+
+		key->proto = data.l4proto;
+		key->v6 = v6;
+		key->port[0] = data.sport;
+		key->port[1] = data.dport;
+		if (v6) {
+			key->addr.v6[0] = data.v6_src;
+			key->addr.v6[1] = data.v6_dst;
+		} else {
+			key->addr.v4[0] = data.v4_src;
+			key->addr.v4[1] = data.v4_dst;
+		}
+	}
+
 	ppe_flow_encode(&data, v6, snat, dnat, steer,
+			!steer && entry->oport == QCA_PPE_CPU_PORT,
 			data.bridge ? entry->oport : entry->nexthop, entry->src_if,
 			fw, hw);
 	nfw = v6 ? PPE_FLOW_ENTRY_WORDS_V6 : PPE_FLOW_ENTRY_WORDS_V4;
@@ -3922,6 +4304,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 	ret = ppe_flow_counter_clear(priv, entry->index);
 	if (ret)
 		goto err_hw;
+publish:
 	entry->last_used = jiffies;
 
 	ret = rhashtable_insert_fast(&priv->flow_table, &entry->node,
@@ -3933,7 +4316,7 @@ static int ppe_flow_offload_replace(struct ppe_flow_block *fb,
 		ppe_flow_slot_set(priv, entry, entry->index);
 	list_add_tail(&entry->list, &priv->flow_list);
 	priv->flow_offloaded++;
-
+	ppe_vp_flow_add(priv, &entry->vpf);
 
 	return 0;
 
@@ -3987,6 +4370,10 @@ static int ppe_flow_offload_stats(struct qca_ppe_priv *priv,
 		return -ENOENT;
 	if (entry->steer)
 		return 0;
+	if (entry->bridge_acl) {
+		ppe_flow_bridge_acl_stats(priv, entry);
+		goto report;
+	}
 
 	/* The hit counter does not advance for every forwarding type, but any
 	 * hit rewinds the entry's age to its maximum while the hardware
@@ -3999,6 +4386,7 @@ static int ppe_flow_offload_stats(struct qca_ppe_priv *priv,
 	if (age >= 0 && (entry->unread_packets || age == PPE_FLOW_AGE_MAX))
 		entry->last_used = jiffies;
 
+report:
 	flow_stats_update(&f->stats, entry->unread_bytes, entry->unread_packets,
 			  0, entry->last_used, FLOW_ACTION_HW_STATS_DELAYED);
 	entry->unread_packets = 0;
@@ -4351,12 +4739,16 @@ static void ppe_sparse_work(struct work_struct *work)
 		list_del(&entry->list);
 		priv->flow_retire_pending--;
 		ppe_flow_binding_put(priv, entry);
-		kfree(entry);
+		kfree_rcu(entry, rcu);
 	}
 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list) {
 		u64 bytes;
 
-		/* NSS reports activity for these CPU-port steering rules. */
+		if (entry->bridge_acl) {
+			ppe_flow_bridge_acl_stats(priv, entry);
+			continue;
+		}
+		/* NSS reports activity for CPU-port steering rules. */
 		if (entry->steer)
 			continue;
 		if (regmap_read(priv->regmap, PPE_IN_FLOW_CNT_TBL(entry->index), &pkts)) {
@@ -4499,6 +4891,17 @@ int ppe_flow_offload_init(struct qca_ppe_priv *priv)
 		return ret;
 	}
 
+	INIT_DELAYED_WORK(&priv->bridge_acl_fdb_work, ppe_flow_bridge_fdb_work);
+	priv->bridge_acl_fdb_nb.notifier_call = ppe_flow_bridge_fdb_event;
+	ret = register_switchdev_notifier(&priv->bridge_acl_fdb_nb);
+	if (ret) {
+		unregister_switchdev_blocking_notifier(&priv->flow_switchdev_nb);
+		unregister_netdevice_notifier(&priv->netdev_nb);
+		rhashtable_destroy(&priv->flow_table);
+		ppe_shaper_md_free(priv);
+		return ret;
+	}
+
 	INIT_DELAYED_WORK(&priv->sparse_work, ppe_sparse_work);
 	schedule_delayed_work(&priv->sparse_work,
 			      msecs_to_jiffies(PPE_SPARSE_PERIOD_MS));
@@ -4511,6 +4914,8 @@ void ppe_flow_offload_exit(struct qca_ppe_priv *priv)
 	struct ppe_flow_entry *entry, *tmp;
 	int i;
 
+	unregister_switchdev_notifier(&priv->bridge_acl_fdb_nb);
+	cancel_delayed_work_sync(&priv->bridge_acl_fdb_work);
 	unregister_switchdev_blocking_notifier(&priv->flow_switchdev_nb);
 	unregister_netdevice_notifier(&priv->netdev_nb);
 	cancel_delayed_work_sync(&priv->sparse_work);
@@ -4518,17 +4923,18 @@ void ppe_flow_offload_exit(struct qca_ppe_priv *priv)
 	mutex_lock(&priv->flow_lock);
 	mutex_lock(&priv->vlan_lock);
 	list_for_each_entry_safe(entry, tmp, &priv->flow_list, list) {
+		ppe_vp_flow_del(priv, &entry->vpf);
 		rhashtable_remove_fast(&priv->flow_table, &entry->node,
 				       ppe_flow_ht_params);
 		list_del(&entry->list);
 		ppe_flow_entry_destroy(priv, entry);
 		ppe_flow_binding_put(priv, entry);
-		kfree(entry);
+		kfree_rcu(entry, rcu);
 	}
 	list_for_each_entry_safe(entry, tmp, &priv->flow_retire_list, list) {
 		list_del(&entry->list);
 		ppe_flow_binding_put(priv, entry);
-		kfree(entry);
+		kfree_rcu(entry, rcu);
 	}
 	mutex_unlock(&priv->vlan_lock);
 	mutex_unlock(&priv->flow_lock);

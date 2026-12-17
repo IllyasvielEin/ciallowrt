@@ -86,7 +86,7 @@ if [ "$BUSYBOX_ONLY" = 1 ]; then
 	exit 0
 fi
 
-# Linux 6.18.60 + generic files/backport/pending/hack + qualcommbe platform patches
+# Linux 6.18 + generic files/backport/pending/hack + qualcommbe platform patches
 KV=6.18$(pin "$TREE/target/linux/generic/kernel-6.18" 'LINUX_VERSION-6.18')
 KH=$(pin "$TREE/target/linux/generic/kernel-6.18" "LINUX_KERNEL_HASH-$KV")
 fetch "linux-$KV.tar.xz" "$KH" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KV.tar.xz"

@@ -1,0 +1,21 @@
+{
+	"admin/control": {
+		"title": "Control",
+		"order": 44,
+		"action": {
+			"type": "firstchild"
+		}
+	},
+	"admin/control/xiaomi-controller": {
+		"title": "Xiaomi Control",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "xiaomi-controller"
+		},
+		"depends": {
+			"acl": [ "luci-app-xiaomi-controller" ],
+			"uci": { "xiaomi-controller": true }
+		}
+	}
+}

@@ -69,23 +69,21 @@ class PreparedPlatform(unittest.TestCase):
                               capture_output=True, check=True).stdout
 
     def test_backport_socket_headers_cover_stable_and_mainline_apis(self):
-        # Compile the actual prepared wrappers. The native API fragments come
-        # from the prepared 6.18.60 headers; only unrelated kernel dependencies
-        # are stubbed. Stable 6.18.57 gained the type without kernel_connect's
-        # later mainline signature change, so these are separate boundaries.
+        # Linux 6.18.62 reverted sockaddr_unsized. On 6.18.67 the backport
+        # provides the type and adapts kernel_connect; 6.19+ has both natively.
         kernel = Path(KERNEL)
         wireless = Path(WIRELESS)
         native_socket = (kernel / "include/linux/socket.h").read_text()
-        declaration = re.search(r"struct sockaddr_unsized \{[^}]+\};", native_socket)[0]
+        self.assertNotRegex(native_socket, r"struct sockaddr_unsized\s*\{")
+        declaration = "struct sockaddr_unsized { __kernel_sa_family_t sa_family; char sa_data[]; };"
         prototype = re.search(r"int kernel_connect\([^;]+;",
                               (kernel / "include/linux/net.h").read_text(), re.S)[0]
         self.assertIn("struct sockaddr *addr", prototype)
         compiler = shutil.which("cc")
         self.assertIsNotNone(compiler, "post-build API regression requires host cc")
-        versions = [((6, 12, 0), False, False), ((6, 18, 56), False, False),
-                    ((6, 18, 57), True, False), ((6, 18, 60), True, False),
-                    ((6, 19, 0), True, True), ((7, 2, 0), True, True)]
-        for version, native_type, native_connect in versions:
+        versions = [((6, 12, 0), False), ((6, 18, 67), False),
+                    ((6, 19, 0), True), ((7, 2, 0), True)]
+        for version, native_api in versions:
             with self.subTest(version=version), tempfile.TemporaryDirectory(prefix="rc01-socket-api-") as temporary:
                 root = Path(temporary)
                 wrappers = root / "backport/linux"
@@ -105,8 +103,8 @@ class PreparedPlatform(unittest.TestCase):
                     # This macro predates sockaddr_unsized and cannot serve as
                     # a feature test for the type, including on the old API.
                     "#define __sockaddr_check_size(size) ((void)0)\n"
-                    + (declaration if native_type else "") + "\n#endif\n")
-                connect = prototype.replace("struct sockaddr *addr", "struct sockaddr_unsized *addr") if native_connect else prototype
+                    + (declaration if native_api else "") + "\n#endif\n")
+                connect = prototype.replace("struct sockaddr *addr", "struct sockaddr_unsized *addr") if native_api else prototype
                 (native / "net.h").write_text("#include <linux/socket.h>\nstruct socket;\n" + connect + "\n")
                 (native / "static_key.h").write_text("")
                 probe = root / "probe.c"

@@ -203,6 +203,7 @@ class ConfigValidation(unittest.TestCase):
         base = (ROOT / "defconfig/qualcommbe-rc01.config").read_text().splitlines()
         for package in ("qca-ppe-qos", "luci-app-qca-ppe-qos", "luci-i18n-qca-ppe-qos-zh-cn",
                         "sqm-scripts", "luci-app-xiaomi-control", "luci-i18n-xiaomi-control-zh-cn",
+                        "luci-app-xiaomi-controller", "luci-i18n-xiaomi-controller-zh-cn",
                         "ath11k-firmware-ipq9574-ddwrt"):
             with self.subTest(package=package):
                 if package in target:
