@@ -18,7 +18,7 @@
     },
     {
       "feed": "nikki",
-      "feed_revision": "78e1a751d55ed0762811f054ee699049473da7b8",
+      "feed_revision": "2f47af550bc2562f103b4966f494e456b0e0b931",
       "path": "mihomo-meta/Makefile",
       "patch": "110-mihomo-1.19.34.patch",
       "version": "1.19.34",
