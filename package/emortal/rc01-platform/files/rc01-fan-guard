@@ -57,20 +57,23 @@ rc01_fan_sample() {
 		[ -r "$node/type" ] || continue
 		read -r type < "$node/type"
 		case "$type" in nss-top-thermal|nss_top_thermal) ;; *) continue ;; esac
-		temp="$(cat "$node/temp" 2>/dev/null)"
+		temp=
+		IFS= read -r temp 2>/dev/null < "$node/temp" || [ -n "$temp" ] || temp=
 		rc01_fan_uint "$temp" && [ "$temp" -ge 1000 ] && [ "$temp" -le 130000 ] ||
 			{ RC01_FAN_REASON=sensor-invalid; return 1; }
 		RC01_FAN_TEMP="$temp"
 		have_sensor=1
 	done
 	[ "$have_sensor" -eq 1 ] || { RC01_FAN_REASON=sensor-missing; return 1; }
-	rpm="$(cat "$RC01_FAN_HWMON/fan1_input" 2>/dev/null)"
-	RC01_FAN_PWM="$(cat "$RC01_FAN_HWMON/pwm1" 2>/dev/null)" || RC01_FAN_PWM=
+	rpm=
+	IFS= read -r rpm 2>/dev/null < "$RC01_FAN_HWMON/fan1_input" || [ -n "$rpm" ] || rpm=
+	IFS= read -r RC01_FAN_PWM 2>/dev/null < "$RC01_FAN_HWMON/pwm1" || [ -n "$RC01_FAN_PWM" ] || RC01_FAN_PWM=
 	rc01_fan_uint "$rpm" || { RC01_FAN_REASON=rpm-invalid; return 1; }
 	rc01_fan_uint "$RC01_FAN_PWM" || { RC01_FAN_REASON=pwm-invalid; return 1; }
 	[ "$RC01_FAN_PWM" -ge "$RC01_MIN_PWM" ] && [ "$RC01_FAN_PWM" -le 255 ] || { RC01_FAN_REASON=pwm-out-of-range; return 1; }
 	if [ -r "$RC01_FAN_HWMON/fan1_fault" ]; then
-		fault="$(cat "$RC01_FAN_HWMON/fan1_fault" 2>/dev/null)"
+		fault=
+		IFS= read -r fault 2>/dev/null < "$RC01_FAN_HWMON/fan1_fault" || [ -n "$fault" ] || fault=
 		[ "$fault" = 0 ] || { RC01_FAN_REASON=fault; return 1; }
 	fi
 	[ "$rpm" -gt 0 ] || { RC01_FAN_REASON=rpm-zero; return 1; }
