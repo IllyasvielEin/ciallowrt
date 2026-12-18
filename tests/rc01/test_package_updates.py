@@ -95,11 +95,19 @@ class PrepareAppliesControlledPatches(unittest.TestCase):
         self.assertNotIn("feeds update -a", events)
         self.assertIn("validate", events)
         self.assertTrue(any("install -p daeuniverse honk luci-app-honk" in e for e in events))
-        fixture.git(self.project / "feeds/packages", "commit", "--allow-empty", "-m", "unpinned")
-        for flag in ("--feeds-only", "--skip-feeds"):
-            result, events = run(flag)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("not at its pinned commit", result.stderr)
+
+    def test_feed_drift_stops_both_prepare_stages(self):
+        pins = FEEDS_FIXTURE(self.project)
+        for name in pins:
+            feed = self.project / "feeds" / name
+            fixture.git(feed, "commit", "--allow-empty", "-m", "unpinned")
+            for flag in ("--feeds-only", "--skip-feeds"):
+                with self.subTest(feed=name, flag=flag):
+                    result, events = fixture.run_prepare(self.project, sys.executable, args=[flag])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"Feed {name} is not at its pinned commit", result.stderr)
+                    self.assertNotIn("feeds update -i", events)
+            fixture.git(feed, "checkout", "--detach", pins[name])
 
     def test_bootstrap_modes_replace_previous_settings_before_validation(self):
         base = self.project / "defconfig/qualcommbe-rc01.config"

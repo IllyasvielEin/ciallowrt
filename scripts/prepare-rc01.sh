@@ -32,14 +32,13 @@ nikki:config/rc01/patches/packages/120-nikki-init-credentials.patch
 nikki:config/rc01/patches/packages/130-nikki-block-direct-proxy.patch
 daeuniverse:config/rc01/patches/honk/100-rc01-honk-source.patch'
 
-# Verify every patched feed before trusting its recipes, including setup-go's input.
-for entry in $rc01_patches; do
-	feed="${entry%%:*}"
-	pin="$(sed -n "s/^src-git $feed .*\\^\\([0-9a-f]\\{40\\}\\)\$/\\1/p" config/rc01/feeds.conf)"
-	[ -n "$pin" ] && [ "$(git -C "feeds/$feed" rev-parse HEAD)" = "$pin" ] || {
+# Check all feed HEADs in both stages, including before setup-go reads its input.
+while read -r kind feed source; do
+	[ "$kind" = src-git ] && printf '%s\n' "$source" | grep -Eq '\^[0-9a-f]{40}$' &&
+		[ "$(git -C "feeds/$feed" rev-parse HEAD)" = "${source##*^}" ] || {
 		echo "Feed $feed is not at its pinned commit" >&2; exit 1
 	}
-done
+done < config/rc01/feeds.conf
 [ "${1-}" != --feeds-only ] || exit 0
 
 for entry in $rc01_patches; do

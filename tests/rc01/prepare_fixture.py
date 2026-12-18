@@ -90,6 +90,8 @@ def make_project(work, defconfig=""):
         return {path: preimage_from_patch(text, path) for path in re.findall(r"^--- a/(.+)$", text, re.M)}
 
     pins = {
+        "luci": make_feed(project, "luci", {"README": "LuCI\n"}),
+        "routing": make_feed(project, "routing", {"README": "Routing\n"}),
         "packages": make_feed(project, "packages", {
             **recipes("golang/*-local-toolchain.patch"),
             **recipes("packages/*-tailscale-*.patch"),

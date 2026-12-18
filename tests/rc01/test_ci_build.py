@@ -50,11 +50,19 @@ class WorkflowContract(unittest.TestCase):
     def setUpClass(cls):
         cls.text = (ROOT / ".github/workflows/build-rc01.yml").read_text()
 
+    def test_actions_are_pinned_and_checkout_does_not_store_credentials(self):
+        actions = re.findall(r"uses: (actions/\S+)", self.text)
+        self.assertEqual(len(actions), 9)
+        for action in actions:
+            self.assertRegex(action, r"^actions/[\w-]+@[0-9a-f]{40}$")
+        checkout = self.text.split("uses: actions/checkout@", 1)[1].split("      - ", 1)[0]
+        self.assertIn("persist-credentials: false", checkout)
+
     def test_dispatch_and_setup_go_use_pinned_feeds(self):
         inputs = self.text.split("    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(set(re.findall(r"^      (\w+):$", inputs, re.M)), {"go_bootstrap", "cold_cache"})
         fetch = self.text.index("prepare-rc01.sh --feeds-only")
-        setup = self.text.index("actions/setup-go@v6")
+        setup = self.text.index("actions/setup-go@")
         configure = self.text.index("prepare-rc01.sh --skip-feeds")
         self.assertLess(fetch, setup)
         self.assertLess(setup, configure)
@@ -71,6 +79,24 @@ class WorkflowContract(unittest.TestCase):
         self.assertNotIn("unverified-images", self.text)
         self.assertNotIn("secrets.", self.text)
 
+    def test_image_verifier_runs_and_propagates_failure_through_tee(self):
+        step = self.text.split("      - name: Verify partition layout and image budget", 1)[1].split("      - ", 1)[0]
+        command = step.split("run: |", 1)[1]
+        with tempfile.TemporaryDirectory(prefix="rc01-verify-step-") as directory:
+            work = Path(directory)
+            (work / "config").symlink_to(ROOT / "config")
+            (work / "rc01-layout.json").symlink_to(ROOT / "config/rc01/layout.json")
+            (work / "scripts").mkdir()
+            (work / "scripts/verify-rc01-images.py").write_text(
+                "import os, sys\nassert sys.argv[1:] == [os.environ['TARGET_DIR']]\n"
+                "print('verifier called')\nsys.exit(int(os.environ['VERIFY_STATUS']))\n")
+            for status in (0, 7):
+                result = subprocess.run(["bash", "-e", "-c", command], cwd=work, capture_output=True, text=True,
+                                        env=clean_environ() | {"TARGET_DIR": directory, "VERIFY_STATUS": str(status)})
+                self.assertIn("verifier called", result.stdout, result.stderr)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual((work / "rc01-image-validation.json").read_text(), "verifier called\n")
+
     def test_repository_identity_is_independent_of_owner(self):
         command = next(line.strip() for line in self.text.splitlines() if 'echo "repository=' in line)
         result = subprocess.check_output(["sh", "-c", command], text=True,
@@ -78,7 +104,7 @@ class WorkflowContract(unittest.TestCase):
         self.assertEqual(result.strip(), "repository=ciallowrt")
 
     def test_cache_identity_and_honk_toolchain(self):
-        self.assertEqual(self.text.count("uses: actions/cache@v5"), 3)
+        self.assertEqual(self.text.count("uses: actions/cache@"), 3)
         self.assertEqual(self.text.count("if: inputs.cold_cache != true"), 3)
         self.assertIn("rc01-dl-${{ runner.os }}-", self.text)
         self.assertIn("rc01-ccache-v3-", self.text)
@@ -99,21 +125,15 @@ class WorkflowContract(unittest.TestCase):
 
 
 class ConfigValidation(unittest.TestCase):
-    """Run the real validator on a configuration made from its own required list."""
-
     def config(self, extra=""):
-        script = (ROOT / "scripts/validate-rc01-config.sh").read_text()
-        required = re.search(r"for symbol in \\\n(.*?)\ndo\n", script, re.S)[1]
-        symbols = re.findall(r"CONFIG_[\w-]+", required)
-        self.assertGreater(len(symbols), 50)
-        return "".join(f"{symbol}=y\n" for symbol in symbols) + (
-            'CONFIG_FEED_nikki=m\nCONFIG_FEED_daeuniverse=m\n') + extra
+        return (ROOT / "defconfig/qualcommbe-rc01.config").read_text() + extra
 
     def validate(self, text):
         with tempfile.TemporaryDirectory(prefix="rc01-config-") as directory:
             return fixture.ValidationProject(directory).validate(text)
 
     def test_required_selection_passes_without_any_dae_feed(self):
+        self.assertIn("CONFIG_JSON_CYCLONEDX_SBOM=y", self.config().splitlines())
         result = self.validate(self.config())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("dae", result.stdout)
