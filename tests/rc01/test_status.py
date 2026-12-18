@@ -86,6 +86,16 @@ class StatusFixture(unittest.TestCase):
 @unittest.skipUnless(UCODE, "ucode is required for the real status collector")
 class Status(StatusFixture):
 
+    def test_enabled_netled_config_without_service_is_not_installed(self):
+        self.config["rc01_netled"] = {"main": {"enabled": "1"}}
+        result = self.run_status()
+        state = result["state"]["connectivity"]
+        self.assertTrue(state["configured_enabled"])
+        self.assertEqual(state["status"], "not-installed")
+        self.assertIs(state["installed"], False)
+        self.assertIsNone(state["report"])
+        self.assertTrue(result["result"]["passed"])
+
     def test_healthy_renumbered_device_and_disconnected_ports_pass(self):
         result = self.run_status()
         self.assertTrue(result["result"]["passed"])

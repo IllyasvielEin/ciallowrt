@@ -480,11 +480,16 @@ function netled_report(data) {
 	return report;
 }
 
-function netled_state(read, uci, now, processes) {
+function netled_state(root, read, uci, now, processes) {
 	let configured = enabled(uci?.get('rc01_netled', 'main', 'enabled'));
 	let pids = map(filter(processes, p => p.name == 'rc01-netled'), p => p.pid);
 	let result = { source: NETLED_STATE, sampled_at: now, configured_enabled: configured,
+		installed: executable(root + '/usr/libexec/rc01-netled'),
 		controller: length(pids) == 1 ? 'running' : length(pids) ? 'multiple' : 'absent', age: null, report: null };
+	if (!result.installed) {
+		result.status = 'not-installed';
+		return result;
+	}
 	let report = read.status == 'ok' ? netled_report(read.data) : null;
 	if (!configured)
 		result.status = 'disabled';
@@ -507,7 +512,7 @@ function netled_state(read, uci, now, processes) {
 
 export function connectivity(uci) {
 	let read = bounded(NETLED_STATE, 8192);
-	return netled_state(read, uci, uptime(''), scan_processes(''));
+	return netled_state('', read, uci, uptime(''), scan_processes(''));
 }
 
 export function collect(root, uci, cache) {
@@ -580,7 +585,7 @@ export function collect(root, uci, cache) {
 			overlay_available_bytes: overlay ? overlay.bavail * overlay.frsize : null },
 		ppe: ppe_state(root, now),
 		sfp: sfp_state(root, uci, now, filter(ports, p => p.name == 'sfp')[0], processes),
-		connectivity: netled_state(netled_read, uci, now, processes),
+		connectivity: netled_state(root, netled_read, uci, now, processes),
 		proxy: { nikki_installed: executable(root + '/usr/libexec/mihomo'),
 			nikki_enabled: enabled(read('nikki', 'config', 'enabled')),
 			daed_enabled: enabled(read('daed', 'config', 'enabled')),

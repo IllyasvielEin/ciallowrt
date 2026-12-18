@@ -97,4 +97,6 @@ grep -Fqx "$bootstrap" .config
 grep -Fqx "CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=\"$goroot\"" .config
 sh scripts/validate-rc01-config.sh .config
 # Parse expanded install recipes before spending time compiling a toolchain.
-make -C package/emortal/rc01-platform TOPDIR="$PWD" -n compile >/dev/null
+for package in rc01-platform rc01-rgb rc01-netled; do
+	make -C "package/emortal/$package" TOPDIR="$PWD" -n compile >/dev/null
+done

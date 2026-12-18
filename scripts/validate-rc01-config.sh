@@ -46,6 +46,12 @@ do
 	require_y "$symbol"
 done
 
+# Keep the complete image intact unless a custom defconfig opts out.
+for symbol in CONFIG_PACKAGE_rc01-netled CONFIG_PACKAGE_luci-app-rc01-netled CONFIG_PACKAGE_luci-i18n-rc01-netled-zh-cn
+do
+	grep -Fqx "# $symbol is not set" defconfig/qualcommbe-rc01.config || require_y "$symbol"
+done
+
 # Crash symbols need full DWARF (faddr2line); reduced debug info drops it.
 ! grep -Fqx 'CONFIG_KERNEL_DEBUG_INFO_REDUCED=y' "$config" || {
 	echo 'CONFIG_KERNEL_DEBUG_INFO_REDUCED=y is not allowed: crash symbols need full debug information' >&2; exit 1

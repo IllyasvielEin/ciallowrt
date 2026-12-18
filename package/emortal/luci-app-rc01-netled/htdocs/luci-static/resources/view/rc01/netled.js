@@ -14,6 +14,7 @@ const MAX_TARGETS = 3;
 const SERVICE_STATUS = {
 	ok: () => _('Running; report is current'),
 	disabled: () => _('Disabled in the configuration; the LEDs are not driven'),
+	'not-installed': () => _('Not installed'),
 	'not-running': () => _('Enabled but the service is not running (invalid configuration, other board, or stopped)'),
 	starting: () => _('Starting; no report yet'),
 	stale: () => _('Report is older than its validity bound; result withheld'),

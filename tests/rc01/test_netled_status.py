@@ -14,8 +14,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "package/emortal/rc01-platform/files/platform.uc"
-DAEMON = ROOT / "package/emortal/rc01-platform/files/rc01-netled"
-VIEW = ROOT / "package/emortal/luci-app-rc01/htdocs/luci-static/resources/view/rc01/netled.js"
+DAEMON = ROOT / "package/emortal/rc01-netled/files/rc01-netled"
+VIEW = ROOT / "package/emortal/luci-app-rc01-netled/htdocs/luci-static/resources/view/rc01/netled.js"
 UCODE = os.environ.get("UCODE") or shutil.which("ucode")
 NODE = shutil.which("node")
 VALIDATION = os.environ.get("LUCI_VALIDATION_JS")
@@ -40,6 +40,8 @@ class StatusReader(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.write("proc/uptime", "1000.00 1.00")
+        self.write("usr/libexec/rc01-netled", "#!/bin/sh\n")
+        (self.root / "usr/libexec/rc01-netled").chmod(0o755)
         self.enabled = "1"
 
     def write(self, name, value):
@@ -90,6 +92,7 @@ class StatusReader(unittest.TestCase):
         self.process(4300, parent=4242)  # forked probe subshell, same name
         self.write("var/run/rc01-netled/state.json", report())
         state = self.collect()
+        self.assertIs(state["installed"], True)
         self.assertEqual((state["status"], state["controller"], state["age"]), ("ok", "running", 10))
         self.assertEqual(state["report"]["overall"], "up")
         self.assertEqual(state["source"], "/var/run/rc01-netled/state.json")
@@ -186,7 +189,7 @@ api.render([ null, [ { getName: () => 'lan' }, { getName: () => 'wan' }, { getNa
         options = data["result"]
         self.assertEqual(set(options), {"enabled", "ipv4", "ipv6", "ipv4_target", "ipv6_target", "ipv4_interface",
                                         "ipv6_interface", "interval", "timeout", "fail_count", "recover_count"})
-        config = (ROOT / "package/emortal/rc01-platform/files/rc01_netled.config").read_text()
+        config = (ROOT / "package/emortal/rc01-netled/files/rc01_netled.config").read_text()
         for name in ("interval", "timeout", "fail_count", "recover_count", "ipv4_interface", "ipv6_interface"):
             self.assertIn(f"option {name} '{options[name]['default']}'", config, name)
         for name, (low, high) in {"interval": (10, 3600), "timeout": (1, 5), "fail_count": (1, 10),
@@ -218,6 +221,7 @@ assert(p.includes('Only some enabled families reach a target'));
 assert(p.includes('No applicable route or source address for this family'));
 assert(p.includes('no route/address (no-route)'));
 for (const [ status, text ] of [ [ 'stale', 'older than its validity bound' ], [ 'not-running', 'not running' ],
+    [ 'not-installed', 'Not installed' ],
     [ 'disabled', 'Disabled in the configuration' ], [ 'malformed', 'Report unreadable' ] ]) {
   const t = JSON.stringify(api.statusNodes({ status, report: input.ok.report }));
   assert(t.includes(text), status);

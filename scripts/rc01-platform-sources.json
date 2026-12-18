@@ -21,8 +21,10 @@
       "paths": [
         "package/emortal/rc01-platform",
         "package/emortal/rc01-rgb",
+        "package/emortal/rc01-netled",
         "package/emortal/luci-app-rc01",
-        "package/emortal/luci-app-rc01-rgb"
+        "package/emortal/luci-app-rc01-rgb",
+        "package/emortal/luci-app-rc01-netled"
       ]
     },
     {

@@ -12,13 +12,14 @@ from test_status import StatusFixture
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "package/emortal/luci-app-rc01"
+NETLED = ROOT / "package/emortal/luci-app-rc01-netled"
 UCODE = os.environ.get("UCODE") or shutil.which("ucode")
 NODE = shutil.which("node")
 
 
 class Translations(StatusFixture):
-    def translated(self):
-        po = (APP / "po/zh_Hans/rc01.po").read_text()
+    def translated(self, app=APP):
+        po = (app / "po/zh_Hans" / (app.name.removeprefix("luci-app-") + ".po")).read_text()
         entries = re.findall(r'^msgid "((?:[^"\\]|\\.)*)"\nmsgstr "((?:[^"\\]|\\.)*)"$', po, re.M)
         ids = [i for i, _ in entries]
         self.assertEqual(len(ids), len(set(ids)), "duplicate msgid")
@@ -26,13 +27,13 @@ class Translations(StatusFixture):
         return {i.replace('\\"', '"') for i, value in entries if value.strip()}
 
     def test_every_page_string_has_one_translation(self):
-        strings = set()
-        for view in (APP / "htdocs/luci-static/resources/view/rc01/netled.js",
-                     APP / "htdocs/luci-static/resources/view/status/rc01.js"):
-            strings |= set(re.findall(r"_\('((?:[^'\\]|\\.)*)'\)", view.read_text()))
-        menu = json.loads((APP / "root/usr/share/luci/menu.d/luci-app-rc01.json").read_text())
-        strings |= {entry["title"] for entry in menu.values()}
-        self.assertEqual(sorted(strings - self.translated()), [])
+        for app, path in ((APP, "status/rc01"), (NETLED, "rc01/netled")):
+            with self.subTest(app=app.name):
+                view = app / f"htdocs/luci-static/resources/view/{path}.js"
+                strings = set(re.findall(r"_\('((?:[^'\\]|\\.)*)'\)", view.read_text()))
+                menu = json.loads((app / f"root/usr/share/luci/menu.d/{app.name}.json").read_text())
+                strings |= {entry["title"] for entry in menu.values()}
+                self.assertEqual(sorted(strings - self.translated(app)), [])
 
     @unittest.skipUnless(UCODE, "ucode is required for the real status collector")
     def test_preflight_messages_have_one_translation(self):
@@ -87,14 +88,23 @@ class StatusInterfaces(unittest.TestCase):
 
     def test_rpc_acl_grants_only_status_read(self):
         acl = json.loads((APP / "root/usr/share/rpcd/acl.d/luci-app-rc01.json").read_text())
+        self.assertEqual(list(acl), ["luci-app-rc01"])
         entry = acl["luci-app-rc01"]
         self.assertNotIn("write", entry)
         self.assertEqual(entry["read"], {"ubus": {"rc01": ["status"]}})
         # The connectivity LED page may write only its own UCI package.
+        acl = json.loads((NETLED / "root/usr/share/rpcd/acl.d/luci-app-rc01-netled.json").read_text())
+        self.assertEqual(list(acl), ["luci-app-rc01-netled"])
         netled = acl["luci-app-rc01-netled"]
         self.assertEqual(netled["read"], {"ubus": {"rc01": ["connectivity"]}, "uci": ["rc01_netled"]})
         self.assertEqual(netled["write"], {"uci": ["rc01_netled"]})
-        self.assertEqual(set(acl), {"luci-app-rc01", "luci-app-rc01-netled"})
+
+    def test_netled_menu_uses_the_shared_rpc_backend(self):
+        menu = json.loads((NETLED / "root/usr/share/luci/menu.d/luci-app-rc01-netled.json").read_text())
+        entry = menu["admin/system/rc01-netled"]
+        self.assertEqual(entry["action"], {"type": "view", "path": "rc01/netled"})
+        self.assertEqual(entry["depends"], {"acl": ["luci-app-rc01-netled"], "uci": {"rc01_netled": True}})
+        self.assertIn("LUCI_DEPENDS:=+luci-base +rc01-netled +luci-app-rc01", (NETLED / "Makefile").read_text())
 
     @unittest.skipUnless(NODE, "Node.js is required for the LuCI view regression")
     def test_status_view_clears_readings_on_refresh_failure_and_has_no_save(self):
@@ -113,12 +123,14 @@ const state = {
   schema: 1, board: 'xiaomi,be10000', kernel: '6.18.55',
   temperatures: [{ name: 'nss-top-thermal', celsius: 45 }],
   fans: [{ hwmon: 'hwmon8', rpm: 960, pwm: 77 }], ports: [], processes: [],
+  connectivity: { installed: false, configured_enabled: true, status: 'not-installed' },
   storage: { rootfs: { size: 241434624 }, environment_map_valid: true },
   ppe: { active_flows: { total: 0 } }, proxy: { btf: false },
   preflight: [{ target: 'hardware', passed: true, checks: [{ level: 'ok', message: 'Requires Xiaomi RC01 / BE10000' }] }]
 };
 const node = api.render(state);
 assert(JSON.stringify(node).includes('hwmon8'));
+assert(!JSON.stringify(node).includes('Enabled but the service is not running'));
 assert.strictEqual(api.handleSave, null);
 assert.strictEqual(api.handleSaveApply, null);
 refresh().then(() => {

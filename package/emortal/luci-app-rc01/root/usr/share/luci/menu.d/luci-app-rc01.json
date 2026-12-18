@@ -11,21 +11,5 @@
         "luci-app-rc01"
       ]
     }
-  },
-  "admin/system/rc01-netled": {
-    "title": "Connectivity LED",
-    "order": 62,
-    "action": {
-      "type": "view",
-      "path": "rc01/netled"
-    },
-    "depends": {
-      "acl": [
-        "luci-app-rc01-netled"
-      ],
-      "uci": {
-        "rc01_netled": true
-      }
-    }
   }
 }

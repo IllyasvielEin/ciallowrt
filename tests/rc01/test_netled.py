@@ -21,7 +21,7 @@ import unittest
 from test_rgb import watch_foreign_controls
 
 ROOT = Path(__file__).resolve().parents[2]
-FILES = ROOT / "package/emortal/rc01-platform/files"
+FILES = ROOT / "package/emortal/rc01-netled/files"
 DAEMON = FILES / "rc01-netled"
 INIT = FILES / "rc01-netled.init"
 CONFIG = FILES / "rc01_netled.config"
@@ -916,11 +916,13 @@ class Init(unittest.TestCase):
 
 class Package(unittest.TestCase):
     def test_package_installs_service_and_keeps_user_config(self):
-        makefile = (ROOT / "package/emortal/rc01-platform/Makefile").read_text()
+        makefile = (FILES.parent / "Makefile").read_text()
+        self.assertNotIn("+rc01-platform", makefile)
+        self.assertNotIn("netled", (ROOT / "package/emortal/rc01-platform/Makefile").read_text())
         self.assertIn("$(INSTALL_BIN) ./files/rc01-netled.init $(1)/etc/init.d/rc01-netled", makefile)
         self.assertIn("$(INSTALL_BIN) ./files/rc01-netled $(1)/usr/libexec/rc01-netled", makefile)
         self.assertIn("$(INSTALL_CONF) ./files/rc01_netled.config $(1)/etc/config/rc01_netled", makefile)
-        self.assertRegex(makefile, r"define Package/rc01-platform/conffiles\n/etc/config/rc01_netled\nendef")
+        self.assertRegex(makefile, r"define Package/rc01-netled/conffiles\n/etc/config/rc01_netled\nendef")
         self.assertIn("$(1)/etc/config", re.search(r"\$\(INSTALL_DIR\)[^\n]*", makefile).group(0))
         for source in re.findall(r"\./files/([\w.-]+)", makefile):
             self.assertTrue((FILES / source).is_file(), source)
@@ -929,6 +931,26 @@ class Package(unittest.TestCase):
         self.assertEqual(re.search(r"^START=(\d+)$", init, re.M).group(1), "97")
         self.assertTrue(DAEMON.read_text().startswith("#!/bin/sh\n"))
         self.assertIn("option enabled '0'", CONFIG.read_text())
+
+    def test_image_selects_the_packages(self):
+        mk = (ROOT / "target/linux/qualcommbe/image/ipq95xx.mk").read_text()
+        self.assertRegex(mk, r"DEVICE_PACKAGES \+= ipq-wifi-xiaomi_be10000 .*\brc01-netled\b")
+        config = (ROOT / "defconfig/qualcommbe-rc01.config").read_text()
+        for package in ("rc01-netled", "luci-app-rc01-netled", "luci-i18n-rc01-netled-zh-cn"):
+            self.assertIn(f"CONFIG_PACKAGE_{package}=y", config.splitlines())
+            config = config.replace(f"CONFIG_PACKAGE_{package}=y", f"# CONFIG_PACKAGE_{package} is not set")
+
+        from prepare_fixture import ValidationProject
+        with tempfile.TemporaryDirectory() as directory:
+            project = ValidationProject(directory)
+            self.assertIn("Required symbol is not enabled: CONFIG_PACKAGE_rc01-netled", project.validate(config).stderr)
+            # A custom defconfig may explicitly drop the default packages.
+            defaults = project.root / "defconfig"
+            defaults.unlink()
+            defaults.mkdir()
+            (defaults / "qualcommbe-rc01.config").write_text(config)
+            result = project.validate(config)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_only_the_network_leds_are_named(self):
         self.assertEqual(sorted(set(re.findall(r"\b\w+:network\b", INIT.read_text()))), ["amber:network", "white:network"])
