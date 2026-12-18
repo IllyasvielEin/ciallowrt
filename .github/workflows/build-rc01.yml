@@ -124,25 +124,8 @@ jobs:
           RC01_COMPILER_RESTORED_KEY: ${{ steps.compiler_cache.outputs.cache-matched-key }}
         run: python3 -B scripts/rc01-ci-cache.py
 
-      - name: Validate frozen MIBIB and layout
-        id: boot_materials
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -B scripts/verify-rc01-boot-materials.py --mibib-only > rc01-boot-materials.json
-          python3 -B scripts/validate-rc01-public-artifacts.py config/rc01/boot config/rc01/layout.json rc01-boot-materials.json
-
-      - name: Preserve static boot validation records
-        if: ${{ steps.boot_materials.outcome == 'success' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: rc01-static-boot-validation-${{ github.run_number }}
-          if-no-files-found: error
-          retention-days: 90
-          path: |
-            config/rc01/boot/
-            config/rc01/layout.json
-            rc01-boot-materials.json
+      - name: Check generated partition layout
+        run: python3 -B scripts/rc01-layout.py --check-generated
 
       - name: Prepare host BusyBox for regression fixtures
         shell: bash
@@ -308,8 +291,6 @@ jobs:
           cp config/rc01/feeds.conf "$TARGET_DIR/rc01-feeds.conf"
           cp scripts/rc01-platform-sources.json "$TARGET_DIR/rc01-platform-sources.json"
           cp config/rc01/layout.json "$TARGET_DIR/rc01-layout.json"
-          cp config/rc01/boot/mibib-front-bdata-r1.bin "$TARGET_DIR/rc01-mibib-front-bdata-r1.bin"
-          cp rc01-boot-materials.json "$TARGET_DIR/rc01-boot-materials.json"
           cp config/rc01/patches/packages/manifest.json "$TARGET_DIR/rc01-package-sources.json"
           source_metadata="$TARGET_DIR/rc01-source-metadata.json"
           python3 -B scripts/rc01-source-metadata.py "$source_metadata"
@@ -351,10 +332,6 @@ jobs:
           import sys
           with open(sys.argv[1]) as source:
               print("ccache_compiler_check=" + json.load(source)["ccache_compiler_check"])
-          with open("rc01-boot-materials.json") as source:
-              boot = json.load(source)
-          for field in ("boot_materials_scope", "bootloader_validation", "expected_bootloader_sha256"):
-              print(f"{field}={boot[field]}")
           PYMETADATA
             echo "lan_address_mode=dhcp-client"
             echo "dhcp_client_hostname=RC01"
@@ -451,13 +428,11 @@ jobs:
           sys.exit(not result.wasSuccessful() or bool(result.skipped))
           PYTEST
 
-      - name: Verify static boot contracts and image budget
+      - name: Verify partition layout and image budget
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B scripts/verify-rc01-boot-materials.py --mibib-only | cmp - "$TARGET_DIR/rc01-boot-materials.json"
           cmp config/rc01/layout.json "$TARGET_DIR/rc01-layout.json"
-          cmp config/rc01/boot/mibib-front-bdata-r1.bin "$TARGET_DIR/rc01-mibib-front-bdata-r1.bin"
           python3 -B scripts/verify-rc01-images.py "$TARGET_DIR" | tee "$TARGET_DIR/rc01-image-validation.json"
           python3 -B scripts/verify-rc01-wireless-artifacts.py "$TARGET_DIR" > "$TARGET_DIR/rc01-wireless-artifacts.json"
 

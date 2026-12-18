@@ -24,7 +24,7 @@ sh scripts/rc01-verify-inputs.sh --busybox-only /tmp/rc01-test-host && . /tmp/rc
 静态与公开产物门禁按文档提供各命令所需的输入：
 
 ```sh
-python3 -B scripts/verify-rc01-boot-materials.py --mibib-only
+python3 -B scripts/rc01-layout.py --check-generated
 sh scripts/validate-rc01-config.sh
 sh scripts/validate-rc01-nand.sh "$kernel_dir" "$kernel_dir/vmlinux"
 sh scripts/validate-rc01-honk-kernel.sh "$kernel_dir/.config" "$kernel_dir/vmlinux"

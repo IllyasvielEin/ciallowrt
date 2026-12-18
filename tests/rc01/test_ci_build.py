@@ -163,10 +163,9 @@ class WorkflowContract(unittest.TestCase):
         self.assertIn("get_source_date_epoch.sh", self.text[configure:])
         self.assertIn("validate-rc01-go-version.py", self.text[self.text.index("rc01-ci-build.py"):])
 
-    def test_verified_images_only_and_explicit_boot_scope(self):
-        self.assertIn("verify-rc01-boot-materials.py --mibib-only", self.text)
-        self.assertIn("bootloader_validation", self.text)
-        self.assertIn("expected_bootloader_sha256", self.text)
+    def test_verified_images_only(self):
+        self.assertIn("rc01-layout.py --check-generated", self.text)
+        self.assertLess(self.text.index("verify-rc01-images.py"), self.text.index("Upload verified images"))
         self.assertNotIn("unverified-images", self.text)
         self.assertNotIn("secrets.", self.text)
 

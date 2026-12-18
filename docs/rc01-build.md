@@ -22,18 +22,8 @@ rootfs 起点 `0x017c0000`，长度 `0x0e640000`，共 1842 个 128 KiB 擦除�
 该物理容量不等于 UBI 可用容量；254..256 MiB 不作为越界写入或坏块跳过的缓冲。
 UBI 中 kernel/rootfs/rootfs_data 卷 ID 为 0/1/2。
 
-配套候选身份：
-
-- U-Boot：`openwrt-ipq9574_xiaomi_be10000-u-boot.mbn`，520684 字节，SHA-256
-  `86092e052a2dcc734e3a84572f544bd4f00061f8746d75d659c2d063511316cc`。
-- MIBIB：`mibib-front-bdata-r1.bin`，262144 字节，SHA-256
-  `697764db15a752a61e9aed8820f7b78593a65521f3491b8d4aa5062201e36b31`。
-  仓库包含该表及完整静态解析器；生成器、模板来源及许可随准备资料另行交付。
-
-U-Boot 的附加修改尚未完整对应到源码，因此仓库和公开 artifact 不分发该二进制。
-CI 只静态校验公开 MIBIB 和布局。`expected_bootloader_sha256` 记录候选 U-Boot 的预期摘要，
-`bootloader_validation=not-performed` 表示本次构建没有读取或验证候选文件。
-持有本地候选文件时，可按 `config/rc01/boot/README.md` 另行静态校验。
+MIBIB 和候选 U-Boot 由设备外恢复资料单独管理，CI 不校验或分发这两份二进制。
+构建与升级使用 `config/rc01/layout.json` 定义的分区布局。
 
 候选引导器的静态依据包括 C4 FIT、四个电口及 64 KiB 非冗余 ENV。
 APPSBLENV 分区为 512 KiB，擦除块 128 KiB，环境工具搜索范围为两个擦除块；
@@ -72,12 +62,10 @@ CialloWrt 全量固件编译只在 GitHub Actions 中执行，严禁在本地开
 
 ```sh
 python3 -B scripts/rc01-layout.py --check-generated
-python3 -B scripts/verify-rc01-boot-materials.py --mibib-only
 sh scripts/prepare-rc01.sh
 python3 -B -m unittest discover -s tests/rc01 -v
 ```
 
-持有候选文件时，使用 `python3 -B scripts/verify-rc01-boot-materials.py --uboot "$candidate"` 同时检查 MIBIB 和 U-Boot。
 下载同一次构建的镜像后，可用 `python3 -B scripts/verify-rc01-images.py "$target_dir"` 复核。
 
 构建前回归先运行 `sh scripts/rc01-verify-inputs.sh --busybox-only /tmp/rc01-test-host`，
@@ -152,7 +140,7 @@ Actions 先用 `prepare-rc01.sh --feeds-only` 拉取并校验固定 feeds。
 
 ## CI 验收范围
 
-CI 静态检查 MIBIB 的大小、摘要、CRC、双副本和布局一致性，
+CI 检查生成的布局文件与分区定义是否一致，
 核对最终 DTB、环境映射、FIT 引用与 hash、ARM64 解压内存范围，以及 UBI CRC、卷 ID、
 factory/sysupgrade 载荷一致性、坏块预算和至少 32 MiB data 卷 LEB 空间。
 最终 SquashFS 中的布局契约、升级预检和状态采集脚本须与本次源码一致；
@@ -162,7 +150,7 @@ factory/sysupgrade 载荷一致性、坏块预算和至少 32 MiB data 卷 LEB �
 通过的构建交付 factory、sysupgrade、校验和、配置、feeds 与补丁记录、package manifest 及同批 APK/公钥，
 不包含签名私钥。未完成验收的 artifact 不能作为合格刷写材料。
 镜像包命名为 `rc01-identity-preserved-dhcp-complete-{run_number}`，
-包含同批布局契约、MIBIB 和静态验证记录；静态物料 artifact 同样不包含 U-Boot 二进制。
+包含同批布局契约和镜像验证记录。
 `build-rc01.yml` 在同一次运行中完成镜像验收与公开产物隐私检查，通过后才上传镜像。
 
 从同一次 Actions run 和 attempt 下载已验收镜像及 `rc01-symbols-{run_id}-{run_attempt}`，
