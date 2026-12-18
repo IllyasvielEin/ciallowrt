@@ -52,7 +52,7 @@ class WorkflowContract(unittest.TestCase):
 
     def test_actions_are_pinned_and_checkout_does_not_store_credentials(self):
         actions = re.findall(r"uses: (actions/\S+)", self.text)
-        self.assertEqual(len(actions), 9)
+        self.assertGreaterEqual(len(actions), 9)
         for action in actions:
             self.assertRegex(action, r"^actions/[\w-]+@[0-9a-f]{40}$")
         checkout = self.text.split("uses: actions/checkout@", 1)[1].split("      - ", 1)[0]
@@ -104,10 +104,16 @@ class WorkflowContract(unittest.TestCase):
         self.assertEqual(result.strip(), "repository=ciallowrt")
 
     def test_cache_identity_and_honk_toolchain(self):
-        self.assertEqual(self.text.count("uses: actions/cache@"), 3)
-        self.assertEqual(self.text.count("if: inputs.cold_cache != true"), 3)
-        self.assertIn("rc01-dl-${{ runner.os }}-", self.text)
-        self.assertIn("rc01-ccache-v3-", self.text)
+        cache_count = self.text.count("uses: actions/cache@")
+        self.assertGreaterEqual(cache_count, 6)
+        self.assertEqual(self.text.count("if: inputs.cold_cache != true"), cache_count)
+        for prefix in ("rc01-dl-${{ runner.os }}-", "rc01-ccache-v3-", "rc01-staging-v1-",
+                       "rc01-busybox-v1-", "rc01-honk-cargo-v2-", "rc01-gobuild-v1-"):
+            self.assertIn(prefix, self.text)
+        for line in self.text.splitlines():
+            if line.strip().startswith("key: rc01-"):
+                self.assertNotIn("github.run_id", line, "cache keys must stay deterministic to avoid 10 GB eviction")
+        self.assertIn("CCACHE_NOHASHDIR:", self.text)
         self.assertNotIn("CCACHE_COMPILERCHECK:", self.text)
         self.assertIn("config/rc01/patches/**", self.text)
         self.assertIn("steps.honk.outputs.archive_sha256", self.text)

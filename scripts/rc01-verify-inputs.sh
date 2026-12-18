@@ -58,27 +58,32 @@ patchdir() { # tree dir
 # BusyBox 1.38.0 + package patches, built with the package's ash/applet config
 BBV=$(pin "$TREE/package/utils/busybox/Makefile" PKG_VERSION)
 BBH=$(pin "$TREE/package/utils/busybox/Makefile" PKG_HASH)
-fetch "busybox-$BBV.tar.bz2" "$BBH" "https://www.busybox.net/downloads/busybox-$BBV.tar.bz2" \
-	"https://sources.openwrt.org/busybox-$BBV.tar.bz2" \
-	"https://sources.buildroot.net/busybox/busybox-$BBV.tar.bz2"
-rm -rf "$W/src/busybox-$BBV"
-tar -C "$W/src" -xjf "$W/dl/busybox-$BBV.tar.bz2"
-patchdir "$W/src/busybox-$BBV" "$TREE/package/utils/busybox/patches"
-# Target applet/ash defaults from the package's Config-defaults.in
-# (IPV6 on, TARGET_bcm53xx/SMALL_FLASH/LOW_MEMORY_FOOTPRINT off),
-# as Build/Configure would see them for RC01.
-awk '/^config BUSYBOX_DEFAULT_/ { sym = substr($2, 17); seen = 0; next }
-     /^[ \t]+default .* if SMALL_FLASH \|\| LOW_MEMORY_FOOTPRINT$/ { next }
-     /^[ \t]+default / && !seen { seen = 1; sub(/^[ \t]+default /, "")
-       if ($0 ~ / if TARGET_bcm53xx$/) v = "n"; else { sub(/ if IPV6$/, ""); v = $0 }
-       if (v == "n") print "# CONFIG_" sym " is not set"; else print "CONFIG_" sym "=" v }' \
-  "$TREE/package/utils/busybox/Config-defaults.in" |
-  # Test-host deviation: without this, applets such as timeout exec their
-  # own ip/ping instead of the PATH stubs (real host routing/ICMP).
-  sed 's/^CONFIG_FEATURE_PREFER_APPLETS=y$/# CONFIG_FEATURE_PREFER_APPLETS is not set/' \
-  > "$W/src/busybox-$BBV/.config"
-yes n | make -s -C "$W/src/busybox-$BBV" oldconfig >/dev/null
-make -s -C "$W/src/busybox-$BBV" -j"$(nproc)" >/dev/null
+if [ -n "${RC01_CACHED_BUSYBOX:-}" ] && [ -x "$RC01_CACHED_BUSYBOX" ]; then
+	mkdir -p "$W/src/busybox-$BBV"
+	cp -f "$RC01_CACHED_BUSYBOX" "$W/src/busybox-$BBV/busybox"
+else
+	fetch "busybox-$BBV.tar.bz2" "$BBH" "https://www.busybox.net/downloads/busybox-$BBV.tar.bz2" \
+		"https://sources.openwrt.org/busybox-$BBV.tar.bz2" \
+		"https://sources.buildroot.net/busybox/busybox-$BBV.tar.bz2"
+	rm -rf "$W/src/busybox-$BBV"
+	tar -C "$W/src" -xjf "$W/dl/busybox-$BBV.tar.bz2"
+	patchdir "$W/src/busybox-$BBV" "$TREE/package/utils/busybox/patches"
+	# Target applet/ash defaults from the package's Config-defaults.in
+	# (IPV6 on, TARGET_bcm53xx/SMALL_FLASH/LOW_MEMORY_FOOTPRINT off),
+	# as Build/Configure would see them for RC01.
+	awk '/^config BUSYBOX_DEFAULT_/ { sym = substr($2, 17); seen = 0; next }
+	     /^[ \t]+default .* if SMALL_FLASH \|\| LOW_MEMORY_FOOTPRINT$/ { next }
+	     /^[ \t]+default / && !seen { seen = 1; sub(/^[ \t]+default /, "")
+	       if ($0 ~ / if TARGET_bcm53xx$/) v = "n"; else { sub(/ if IPV6$/, ""); v = $0 }
+	       if (v == "n") print "# CONFIG_" sym " is not set"; else print "CONFIG_" sym "=" v }' \
+	  "$TREE/package/utils/busybox/Config-defaults.in" |
+	  # Test-host deviation: without this, applets such as timeout exec their
+	  # own ip/ping instead of the PATH stubs (real host routing/ICMP).
+	  sed 's/^CONFIG_FEATURE_PREFER_APPLETS=y$/# CONFIG_FEATURE_PREFER_APPLETS is not set/' \
+	  > "$W/src/busybox-$BBV/.config"
+	yes n | make -s -C "$W/src/busybox-$BBV" oldconfig >/dev/null
+	make -s -C "$W/src/busybox-$BBV" -j"$(nproc)" >/dev/null
+fi
 
 if [ "$BUSYBOX_ONLY" = 1 ]; then
 	printf "export BUSYBOX='%s'\n" "$W/src/busybox-$BBV/busybox" > "$W/env.sh"
