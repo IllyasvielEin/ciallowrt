@@ -10,10 +10,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = "feeds/packages/lang/golang/golang1.27/Makefile"
-BOOTSTRAP = "feeds/packages/lang/golang/golang-bootstrap/Makefile"
-VALUES = "feeds/packages/lang/golang/golang-values.mk"
-BINARY = "staging_dir/hostpkg/lib/go-1.27/bin/go"
+RECIPES = Path("feeds/packages/lang/golang")
 
 
 class GoVersionError(ValueError):
@@ -27,27 +24,40 @@ def field(recipe, name):
     return values[0].strip()
 
 
-def expected_version(root):
-    """Read the compiler version from the Go recipes of the pinned packages feed."""
-    recipes = {}
-    for name in (COMPILER, BOOTSTRAP, VALUES):
-        path = root / name
-        if path.is_symlink() or not path.is_file():
-            raise GoVersionError(f"missing or unsafe Go recipe: {name}")
-        recipes[name] = path.read_text()
-    compiler, bootstrap = recipes[COMPILER], recipes[BOOTSTRAP]
-    version = field(compiler, "GO_VERSION_MAJOR_MINOR") + "." + field(compiler, "GO_VERSION_PATCH")
-    if (not re.fullmatch(r"1\.27\.[0-9]+", version) or field(compiler, "GO_VERSION_RC")
-            or field(compiler, "GO_BOOTSTRAP_VERSION") != "bootstrap"
-            or field(recipes[VALUES], "GO_DEFAULT_VERSION") != "1.27"
-            or field(bootstrap, "GO_VERSION_MAJOR_MINOR") + "." + field(bootstrap, "GO_VERSION_PATCH") != "1.24.13"):
-        raise GoVersionError("Go recipe version or bootstrap selection differs from the reviewed chain")
+def recipe(root, name):
+    path = root / RECIPES / name
+    if path.is_symlink() or not path.is_file():
+        raise GoVersionError(f"missing or unsafe Go recipe: {name}")
+    return path.read_text()
+
+
+def release(text):
+    version = field(text, "GO_VERSION_MAJOR_MINOR") + "." + field(text, "GO_VERSION_PATCH")
+    if not re.fullmatch(r"1\.[0-9]+\.[0-9]+", version):
+        raise GoVersionError("invalid Go release")
     return version
 
 
+def bootstrap_version(root):
+    return release(recipe(root, "golang-bootstrap/Makefile"))
+
+
+def versions(root):
+    default = field(recipe(root, "golang-values.mk"), "GO_DEFAULT_VERSION")
+    if not re.fullmatch(r"1\.[0-9]+", default):
+        raise GoVersionError("invalid GO_DEFAULT_VERSION")
+    compiler = recipe(root, f"golang{default}/Makefile")
+    version = release(compiler)
+    if (not version.startswith(default + ".") or field(compiler, "GO_VERSION_RC")
+            or field(compiler, "GO_BOOTSTRAP_VERSION") != "bootstrap"):
+        raise GoVersionError("Go compiler or bootstrap selection differs from the default chain")
+    return {"version": version, "bootstrap": bootstrap_version(root)}
+
+
 def check(root):
-    version = expected_version(root)
-    binary = root / BINARY
+    version = versions(root)["version"]
+    default = version.rsplit(".", 1)[0]
+    binary = root / f"staging_dir/hostpkg/lib/go-{default}/bin/go"
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise GoVersionError("the built Go compiler is missing or not executable")
     env = os.environ.copy()

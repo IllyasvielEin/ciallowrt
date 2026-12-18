@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -48,9 +49,8 @@ class PinnedFeeds(unittest.TestCase):
             self.assertTrue((ROOT / patch).is_file())
         for item in MANIFEST:
             with self.subTest(patch=item["patch"]):
-                self.assertEqual(item["feed_revision"], FEEDS[item["feed"]])
                 self.assertIn((item["feed"], f"config/rc01/patches/packages/{item['patch']}"), listed)
-                self.assertNotIn("baseline_sha256", item)
+                self.assertRegex(item["applied_sha256"], r"^[0-9a-f]{64}$")
         for feed, _ in listed:
             self.assertIn(feed, FEEDS)
 
@@ -106,6 +106,36 @@ class PrepareAppliesControlledPatches(unittest.TestCase):
         self.assertEqual(variable(self.recipe("daeuniverse", "honk/Makefile"), "PKG_RELEASE"), "2")
         for feed in ("packages", "nikki", "daeuniverse"):
             self.assertEqual(fixture.git(self.project / "feeds" / feed, "rev-parse", "HEAD"), FEEDS_FIXTURE(self.project)[feed])
+
+    def test_split_prepare_fetches_once_and_checks_pins_before_setup(self):
+        def run(flag):
+            return fixture.run_prepare(self.project, sys.executable, args=[flag])
+
+        result, events = run("--feeds-only")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events, ["feeds update -a"])
+        self.assertFalse((self.project / ".config").exists())
+        version = subprocess.check_output([sys.executable, "-B", "scripts/rc01-go-bootstrap.py", "version"],
+                                          cwd=self.project, text=True)
+        self.assertEqual(version.strip(), "1.24.13")
+        result, events = run("--skip-feeds")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("feeds update -a", events)
+        self.assertIn("validate", events)
+        self.assertTrue(any("install -p daeuniverse honk luci-app-honk" in e for e in events))
+        fixture.git(self.project / "feeds/packages", "commit", "--allow-empty", "-m", "unpinned")
+        for flag in ("--feeds-only", "--skip-feeds"):
+            result, events = run(flag)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not at its pinned commit", result.stderr)
+
+    def test_honk_recipe_drift_stops_prepare(self):
+        recipe = self.project / "feeds/daeuniverse/honk/Makefile"
+        recipe.write_text(recipe.read_text().replace("PKG_RELEASE:=1", "PKG_RELEASE:=5"))
+        result, events = self.prepare()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("patch does not apply", result.stderr)
+        self.assertNotIn("feeds update -i", events)
 
     def test_second_run_recognises_applied_patches_and_changes_nothing(self):
         self.assertEqual(self.prepare()[0].returncode, 0)

@@ -99,11 +99,14 @@ class BuildObservations(unittest.TestCase):
             result = subprocess.run(["make", "-s", "--no-print-directory", "-f",
                                      "scripts/rc01-ci-toolchain.mk", "rc01-ci-toolchain",
                                      "CONFIG_USE_LLVM_HOST=", "CONFIG_USE_LLVM_PREBUILT=",
-                                     "CONFIG_USE_LLVM_BUILD=", "TARGET_CROSS=rc01-test-cross-",
+                                     "CONFIG_USE_LLVM_BUILD=", "CONFIG_CCACHE=y", "CONFIG_EXTERNAL_TOOLCHAIN=",
+                                     "TARGET_CROSS=rc01-test-cross-",
                                      "TOOLCHAIN_BIN_DIRS=" + str(work)], cwd=ROOT,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("target_cc=" + str(cross), result.stdout.splitlines())
+            fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+            self.assertIn("%compiler% --version", fields["ccache_compiler_check"])
 
     def test_expanded_stats_path_and_actual_tool_identity(self):
         with tempfile.TemporaryDirectory(prefix="rc01-ci-metrics-") as directory:
@@ -112,7 +115,7 @@ class BuildObservations(unittest.TestCase):
             executable.write_text("#!/bin/sh\necho fixture-compiler-version\n")
             executable.chmod(0o755)
             fake_make = work / "make"
-            fake_make.write_text("#!/bin/sh\nprintf 'target_cc=%s\\n' '" + str(executable) + "'\n")
+            fake_make.write_text("#!/bin/sh\nprintf 'target_cc=%s\\nccache_compiler_check=fixture --flag=value\\n' '" + str(executable) + "'\n")
             fake_make.chmod(0o755)
             ccache = work / "staging_dir/host/bin/ccache"
             ccache.parent.mkdir(parents=True)
@@ -131,6 +134,9 @@ class BuildObservations(unittest.TestCase):
             subprocess.run(command + ["report", str(work / "metrics")], cwd=work,
                            env=environment | {name: value}, capture_output=True, check=True)
             result = json.loads((work / "metrics/report.json").read_text())
+            prepared = json.loads((work / "metrics/prepare.json").read_text())
+            self.assertEqual(prepared["ccache_compiler_check"], "fixture --flag=value")
+            self.assertEqual(result["ccache_compiler_check"], prepared["ccache_compiler_check"])
             self.assertEqual(result["ccache"]["exit_code"], 0)
             self.assertEqual(result["ccache"]["stdout"], "--show-log-stats --verbose")
             self.assertEqual(result["tools"]["target_cc"]["sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
@@ -142,21 +148,42 @@ class WorkflowContract(unittest.TestCase):
     def setUpClass(cls):
         cls.text = (ROOT / ".github/workflows/build-rc01.yml").read_text()
 
-    def test_no_dae_replay_or_source_lock_remains(self):
-        for text in ("include_dae", "RC01_WITH_DAE", "software_updates", "RC01_UPDATE_MODE", "replay_run_id",
-                     "RC01_REPLAY", ".rc01-sources", "software-source-lock", "dae.config", "daede", "dae-test",
-                     "validate-rc01-dae-kernel"):
-            self.assertNotIn(text, self.text)
+    def test_dispatch_and_setup_go_use_pinned_feeds(self):
         inputs = self.text.split("    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(set(re.findall(r"^      (\w+):$", inputs, re.M)), {"go_bootstrap", "cold_cache"})
-        # honk is always built: no switch, no variant, no separate configuration fragment.
-        for text in ("include_honk", "RC01_WITH_HONK", "honk.config", "honk_build"):
-            self.assertNotIn(text, self.text)
+        fetch = self.text.index("prepare-rc01.sh --feeds-only")
+        setup = self.text.index("actions/setup-go@v6")
+        configure = self.text.index("prepare-rc01.sh --skip-feeds")
+        self.assertLess(fetch, setup)
+        self.assertLess(setup, configure)
+        self.assertIn("rc01-go-bootstrap.py version", self.text[fetch:setup])
+        self.assertIn("steps.feeds.outputs.bootstrap", self.text[setup:configure])
+        self.assertIn("cache: false", self.text[setup:configure])
+        self.assertIn("GOTOOLCHAIN=local go env GOROOT", self.text[setup:configure])
+        self.assertIn("get_source_date_epoch.sh", self.text[configure:])
+        self.assertIn("validate-rc01-go-version.py", self.text[self.text.index("rc01-ci-build.py"):])
 
-    def test_prepare_step_uses_pinned_feeds_and_the_default_source_date_epoch(self):
-        step = self.text.split("sh scripts/prepare-rc01.sh", 1)[1].split("- name:", 1)[0]
-        self.assertIn("get_source_date_epoch.sh", step)
+    def test_verified_images_only_and_explicit_boot_scope(self):
+        self.assertIn("verify-rc01-boot-materials.py --mibib-only", self.text)
+        self.assertIn("bootloader_validation", self.text)
+        self.assertIn("expected_bootloader_sha256", self.text)
+        self.assertNotIn("unverified-images", self.text)
+        self.assertNotIn("secrets.", self.text)
+
+    def test_repository_identity_is_independent_of_owner(self):
+        command = next(line.strip() for line in self.text.splitlines() if 'echo "repository=' in line)
+        result = subprocess.check_output(["sh", "-c", command], text=True,
+                                         env=clean_environ() | {"GITHUB_REPOSITORY": "private-fixture-owner/custom-name"})
+        self.assertEqual(result.strip(), "repository=ciallowrt")
+
+    def test_cache_identity_and_honk_toolchain(self):
+        self.assertIn("rc01-ccache-v3-", self.text)
+        self.assertNotIn("CCACHE_COMPILERCHECK:", self.text)
         self.assertIn("config/rc01/patches/**", self.text)
+        self.assertIn("steps.honk.outputs.archive_sha256", self.text)
+        self.assertIn("aarch64-unknown-linux-musl", self.text)
+        self.assertIn("rust-src,llvm-tools", self.text)
+        self.assertIn("validate-rc01-honk-kernel.sh", self.text)
 
     def test_build_metadata_records_feed_commits_and_patch_digests(self):
         for text in ("for feed in packages luci routing nikki daeuniverse", "git -C \"feeds/$feed\" rev-parse HEAD",

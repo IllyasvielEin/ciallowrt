@@ -1,16 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Exercise bootstrap verification and the pinned Make calls without downloads."""
 
-import hashlib
 import importlib.util
-import io
 import os
-from contextlib import redirect_stdout
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -39,34 +35,12 @@ set -eu
 root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)"
 printf '%s|%s|%s|%s\n' "$GOTOOLCHAIN" "$GOENV" "${GOROOT-unset}" "$*" >> "$RC01_GO_TEST_LOG"
 case "$*" in
-    version) printf '%s\n' "${RC01_TEST_VERSION:-go version goVERSION linux/amd64}" ;;
+    version) printf '%s\n' "${RC01_TEST_VERSION:-go version go1.24.13 linux/amd64}" ;;
     'env GOROOT GOHOSTOS GOHOSTARCH')
         printf '%s\n' "${RC01_TEST_REPORTED_ROOT:-$root}" "${RC01_TEST_HOST_OS:-linux}" "${RC01_TEST_HOST_ARCH:-amd64}" ;;
     *) exit 2 ;;
 esac
-'''.replace("goVERSION", "go" + bootstrap.VERSION).encode()
-
-
-def archive_bytes(omit=(), extra=(), executable=True):
-    output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode="w:gz") as archive:
-        for name in ("go", "go/bin", "go/pkg", "go/src"):
-            if name in omit:
-                continue
-            member = tarfile.TarInfo(name)
-            member.type = tarfile.DIRTYPE
-            member.mode = 0o755
-            archive.addfile(member)
-        for name, content in (("go/bin/go", GO_FIXTURE), ("go/LICENSE", b"fixture license\n")):
-            if name in omit:
-                continue
-            member = tarfile.TarInfo(name)
-            member.mode = 0o755 if name.endswith("/go") and executable else 0o644
-            member.size = len(content)
-            archive.addfile(member, io.BytesIO(content))
-        for member in extra:
-            archive.addfile(member)
-    return output.getvalue()
+'''.encode()
 
 
 class BootstrapTests(unittest.TestCase):
@@ -82,100 +56,35 @@ class BootstrapTests(unittest.TestCase):
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
-    def install_fixture(self, data, name="install", sha=None, size=None):
-        with mock.patch.object(bootstrap, "ARCHIVE_SHA256", sha or hashlib.sha256(data).hexdigest()), \
-                mock.patch.object(bootstrap, "ARCHIVE_SIZE", len(data) if size is None else size), \
-                mock.patch.object(bootstrap.urllib.request, "urlopen", return_value=io.BytesIO(data)) as request:
-            result = bootstrap.install(self.work / name)
-            request.assert_called_once_with(bootstrap.ARCHIVE_URL, timeout=60)
-            return result
+        shutil.copytree(FIXTURES, self.work / "feeds/packages")
+        root = mock.patch.object(bootstrap, "ROOT", self.work)
+        root.start()
+        self.addCleanup(root.stop)
 
     def make_root(self):
-        destination = self.work / "tree"
-        destination.mkdir()
-        archive = self.work / "fixture.tar.gz"
-        archive.write_bytes(archive_bytes())
-        bootstrap.extract(archive, destination)
-        return destination / "go"
+        root = self.work / "go"
+        for name in ("bin", "pkg", "src"):
+            (root / name).mkdir(parents=True)
+        (root / "bin/go").write_bytes(GO_FIXTURE)
+        (root / "bin/go").chmod(0o755)
+        return root
 
-    def test_verified_install_allows_internal_links_and_cli_checks_actual_environment(self):
-        symbolic = tarfile.TarInfo("go/src/license")
-        symbolic.type, symbolic.linkname = tarfile.SYMTYPE, "../LICENSE"
-        hard = tarfile.TarInfo("go/LICENSE.copy")
-        hard.type, hard.linkname = tarfile.LNKTYPE, "go/LICENSE"
-        root = self.install_fixture(archive_bytes(extra=(symbolic, hard)))
-        self.assertEqual(root, self.work / "install/go")
-        self.assertEqual((root / "src/license").read_bytes(), b"fixture license\n")
-        self.assertEqual((root / "LICENSE.copy").read_bytes(), b"fixture license\n")
-        result = subprocess.run([sys.executable, "-B", str(SCRIPT), "check", str(root)],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, str(root) + "\n")
+    def test_version_follows_feed_and_probe_ignores_host_overrides(self):
+        root = self.make_root()
+        self.assertEqual(bootstrap.check(root), root)
         self.assertEqual(self.log.read_text().splitlines(), [
             "local|off|unset|version", "local|off|unset|env GOROOT GOHOSTOS GOHOSTARCH",
-        ] * 2)
-
-    def test_install_cli_prints_only_the_installed_root(self):
-        data = archive_bytes()
-        destination = self.work / "cli-install"
-        output = io.StringIO()
-        with mock.patch.object(sys, "argv", [str(SCRIPT), "install", str(destination)]), \
-                mock.patch.object(bootstrap, "ARCHIVE_SHA256", hashlib.sha256(data).hexdigest()), \
-                mock.patch.object(bootstrap, "ARCHIVE_SIZE", len(data)), \
-                mock.patch.object(bootstrap.urllib.request, "urlopen", return_value=io.BytesIO(data)), \
-                redirect_stdout(output):
-            self.assertEqual(bootstrap.main(), 0)
-        self.assertEqual(output.getvalue(), str(destination / "go") + "\n")
-
-    def test_bad_sha_or_size_never_opens_archive_or_executes_go(self):
-        data = archive_bytes()
-        for index, arguments in enumerate(({"sha": "0" * 64}, {"size": len(data) + 1}, {"size": len(data) - 1})):
-            with self.subTest(arguments=arguments), \
-                    mock.patch.object(bootstrap.tarfile, "open", side_effect=AssertionError("must not extract")):
-                with self.assertRaises(bootstrap.BootstrapError):
-                    self.install_fixture(data, name=f"bad-{index}", **arguments)
-                self.assertEqual(list((self.work / f"bad-{index}").iterdir()), [])
-                self.assertFalse(self.log.exists())
-
-    def test_missing_structure_and_nonexecutable_go_fail_without_execution(self):
-        variants = [{"omit": (name,)} for name in ("go/bin/go", "go/pkg", "go/src")]
-        variants.append({"executable": False})
-        for index, arguments in enumerate(variants):
-            with self.subTest(arguments=arguments), self.assertRaises(bootstrap.BootstrapError):
-                self.install_fixture(archive_bytes(**arguments), name=f"missing-{index}")
-        self.assertFalse(self.log.exists())
-
-    def test_archive_escape_and_special_members_are_rejected_before_execution(self):
-        members = [tarfile.TarInfo(name) for name in ("../escaped", "/escaped", "go/../../escaped", "other/file")]
-        for kind, target in ((tarfile.SYMTYPE, "../../escaped"), (tarfile.LNKTYPE, "../escaped")):
-            member = tarfile.TarInfo("go/escape")
-            member.type, member.linkname = kind, target
-            members.append(member)
-        device = tarfile.TarInfo("go/device")
-        device.type = tarfile.CHRTYPE
-        members.append(device)
-        for index, member in enumerate(members):
-            with self.subTest(name=member.name, kind=member.type):
-                with self.assertRaises((bootstrap.BootstrapError, tarfile.TarError)):
-                    self.install_fixture(archive_bytes(extra=(member,)), name=f"escape-{index}")
-                self.assertEqual(list((self.work / f"escape-{index}").iterdir()), [])
-        self.assertFalse((self.work / "escaped").exists())
-        self.assertFalse(self.log.exists())
-
-    def test_link_chain_cannot_escape_go_root_within_staging(self):
-        first = tarfile.TarInfo("go/a")
-        first.type, first.linkname = tarfile.SYMTYPE, "."
-        second = tarfile.TarInfo("go/b")
-        second.type, second.linkname = tarfile.SYMTYPE, "a/../escaped"
-        with self.assertRaises(bootstrap.BootstrapError):
-            self.install_fixture(archive_bytes(extra=(first, second)))
-        self.assertFalse(self.log.exists())
+        ])
+        recipe = self.work / compiler.RECIPES / "golang-bootstrap/Makefile"
+        recipe.write_text(recipe.read_text().replace("PATCH:=13", "PATCH:=14"))
+        with self.assertRaisesRegex(bootstrap.BootstrapError, "go1.24.14"):
+            bootstrap.check(root)
 
     def test_wrong_version_platform_and_reported_root_are_rejected(self):
         root = self.make_root()
         variants = (
             {"RC01_TEST_VERSION": "go version go1.24.12 linux/amd64"},
-            {"RC01_TEST_VERSION": f"go version go{bootstrap.VERSION} linux/arm64"},
+            {"RC01_TEST_VERSION": "go version go1.24.13 linux/arm64"},
             {"RC01_TEST_HOST_OS": "darwin"}, {"RC01_TEST_HOST_ARCH": "arm64"},
             {"RC01_TEST_REPORTED_ROOT": str(self.work)},
         )
@@ -185,19 +94,16 @@ class BootstrapTests(unittest.TestCase):
                     bootstrap.check(root)
         self.assertTrue(self.log.exists())
 
-    def test_nonempty_destination_and_unsafe_paths_never_download(self):
-        destination = self.work / "occupied"
-        destination.mkdir()
-        (destination / "keep").write_text("preserve")
+    def test_unsafe_paths_and_nonexecutable_binary_rejected_before_probe(self):
+        root = self.make_root()
         alias = self.work / "alias"
-        alias.symlink_to(destination, target_is_directory=True)
-        with mock.patch.object(bootstrap.urllib.request, "urlopen") as request:
-            for value in (str(destination), str(alias), "/", "relative/path", str(self.work) + "/../unsafe",
-                          str(self.work) + "/a b", str(self.work) + "/$(command)"):
-                with self.subTest(path=value), self.assertRaises(bootstrap.BootstrapError):
-                    bootstrap.install(value)
-            request.assert_not_called()
-        self.assertEqual((destination / "keep").read_text(), "preserve")
+        alias.symlink_to(root, target_is_directory=True)
+        (root / "bin/go").chmod(0o644)
+        for value in (root, alias, "/", "relative/path", str(self.work) + "/../unsafe",
+                      str(self.work) + "/a b", str(self.work) + "/$(command)"):
+            with self.subTest(path=value), self.assertRaises(bootstrap.BootstrapError):
+                bootstrap.check(value)
+        self.assertFalse(self.log.exists())
 
     def test_configuration_switches_external_to_source_and_checks_normalized_result(self):
         root = self.make_root()
@@ -239,7 +145,7 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaises(bootstrap.BootstrapError):
             bootstrap.validate_config(config, str(root))
 
-    def test_prepare_selects_after_fragments_and_rechecks_after_defconfig(self):
+    def test_prepare_selects_before_defconfig_and_rechecks_afterwards(self):
         root = self.make_root()
         stale = 'CONFIG_GOLANG_BUILD_BOOTSTRAP=y\nCONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="/stale"\n'
         project = prepare_fixture.make_project(self.work, defconfig=stale)
@@ -253,8 +159,6 @@ class BootstrapTests(unittest.TestCase):
                 result, events = prepare({"RC01_GO_BOOTSTRAP_ROOT": selected})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 bootstrap.validate_config(project / ".config", selected)
-                # Feeds and patches come first; the bootstrap is selected only
-                # after the fragments, then re-checked after defconfig.
                 steps = [event for event in events if event in ("feeds update -i", "defconfig", "validate", "recipe-parse")]
                 self.assertEqual(steps, ["feeds update -i", "defconfig", "validate", "recipe-parse"])
         result, events = prepare({"RC01_GO_BOOTSTRAP_ROOT": str(root), "RC01_TEST_MANGLE_CONFIG": "1"})
@@ -277,31 +181,29 @@ class CompiledGoTests(unittest.TestCase):
         })
         self.environment.start()
         self.addCleanup(self.environment.stop)
-        # The recipes of the pinned packages feed select the expected compiler.
-        for name, fixture in ((compiler.COMPILER, "golang1.27/Makefile"),
-                              (compiler.BOOTSTRAP, "golang-bootstrap/Makefile"),
-                              (compiler.VALUES, "golang-values.mk")):
-            path = self.work / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(FIXTURES / "lang/golang" / fixture, path)
-        binary = self.work / compiler.BINARY
+        shutil.copytree(FIXTURES, self.work / "feeds/packages")
+        self.recipes = self.work / compiler.RECIPES
+        self.install_compiler("1.27", "1.27.3")
+
+    def install_compiler(self, default, version):
+        binary = self.work / f"staging_dir/hostpkg/lib/go-{default}/bin/go"
         binary.parent.mkdir(parents=True)
-        binary.write_bytes(GO_FIXTURE.replace(("go" + bootstrap.VERSION).encode(), b"go1.27.4"))
+        binary.write_bytes(GO_FIXTURE.replace(b"go1.24.13", ("go" + version).encode()))
         binary.chmod(0o755)
 
     def test_built_compiler_is_checked_against_real_command_and_pinned_recipe(self):
-        self.assertEqual(compiler.check(self.work), "go version go1.27.4 linux/amd64")
+        self.assertEqual(compiler.check(self.work), "go version go1.27.3 linux/amd64")
         self.assertEqual(self.log.read_text().splitlines(), [
             "local|off|unset|version", "local|off|unset|env GOROOT GOHOSTOS GOHOSTARCH",
         ])
         result = subprocess.run([sys.executable, "-B", str(GO_VALIDATOR), "--root", str(self.work)],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "go version go1.27.4 linux/amd64\n")
+        self.assertEqual(result.stdout, "go version go1.27.3 linux/amd64\n")
 
     def test_different_actual_version_host_or_root_is_rejected(self):
-        variants = ({"RC01_TEST_VERSION": "go version go1.27.3 linux/amd64"},
-                    {"RC01_TEST_VERSION": "go version go1.27.4 linux/arm64"},
+        variants = ({"RC01_TEST_VERSION": "go version go1.27.2 linux/amd64"},
+                    {"RC01_TEST_VERSION": "go version go1.27.3 linux/arm64"},
                     {"RC01_TEST_HOST_OS": "darwin"}, {"RC01_TEST_HOST_ARCH": "arm64"},
                     {"RC01_TEST_REPORTED_ROOT": str(self.work)})
         for environment in variants:
@@ -310,10 +212,10 @@ class CompiledGoTests(unittest.TestCase):
                     compiler.check(self.work)
 
     def test_unreviewed_recipe_chain_never_executes_go(self):
-        recipe = self.work / compiler.COMPILER
+        recipe = self.recipes / "golang1.27/Makefile"
         original = recipe.read_text()
         for old, new in (("GO_VERSION_MAJOR_MINOR:=1.27", "GO_VERSION_MAJOR_MINOR:=1.28"),
-                         ("GO_VERSION_PATCH:=4", "GO_VERSION_PATCH:=4rc1"),
+                         ("GO_VERSION_PATCH:=3", "GO_VERSION_PATCH:=3rc1"),
                          ("GO_VERSION_RC:=", "GO_VERSION_RC:=rc1"),
                          ("GO_BOOTSTRAP_VERSION:=bootstrap", "GO_BOOTSTRAP_VERSION:=1.24")):
             with self.subTest(change=new):
@@ -322,8 +224,8 @@ class CompiledGoTests(unittest.TestCase):
                 with self.assertRaises(compiler.GoVersionError):
                     compiler.check(self.work)
         recipe.write_text(original)
-        bootstrap_recipe = self.work / compiler.BOOTSTRAP
-        bootstrap_recipe.write_text(bootstrap_recipe.read_text().replace("PATCH:=13", "PATCH:=12"))
+        bootstrap_recipe = self.recipes / "golang-bootstrap/Makefile"
+        bootstrap_recipe.write_text(bootstrap_recipe.read_text().replace("PATCH:=13", "PATCH:=rc"))
         with self.assertRaises(compiler.GoVersionError):
             compiler.check(self.work)
         bootstrap_recipe.unlink()
@@ -331,20 +233,15 @@ class CompiledGoTests(unittest.TestCase):
             compiler.check(self.work)
         self.assertFalse(self.log.exists())
 
-    def test_workflow_uses_validator_and_publishes_only_generic_repository_identity(self):
-        workflow = (ROOT / ".github/workflows/build-rc01.yml").read_text()
-        self.assertEqual(workflow.count("python3 -B scripts/validate-rc01-go-version.py"), 2)
-        self.assertNotIn("go version go1.27.3 linux/amd64", workflow)
-        lines = workflow.splitlines()
-        identity = next(i for i, line in enumerate(lines) if 'echo "repository=' in line)
-        command = "\n".join(line.strip() for line in lines[identity:identity + 3])
-        result = subprocess.run(["sh", "-c", command], cwd=ROOT,
-                                env=clean_environ() | {"GITHUB_REPOSITORY": "private-fixture-owner/custom-name"},
-                                capture_output=True, text=True, check=True)
-        metadata = dict(line.split("=", 1) for line in result.stdout.splitlines())
-        self.assertEqual(metadata["repository"], "ciallowrt")
-        self.assertRegex(metadata["source_commit"], r"^[0-9a-f]{40}$")
-        self.assertNotIn("private-fixture-owner", result.stdout)
+    def test_default_version_selects_both_recipe_and_staged_binary(self):
+        values = self.recipes / "golang-values.mk"
+        values.write_text(values.read_text().replace("GO_DEFAULT_VERSION:=1.27", "GO_DEFAULT_VERSION:=1.28"))
+        recipe = self.recipes / "golang1.28/Makefile"
+        recipe.parent.mkdir()
+        recipe.write_text((self.recipes / "golang1.27/Makefile").read_text().replace("1.27", "1.28"))
+        self.install_compiler("1.28", "1.28.3")
+        self.assertEqual(compiler.check(self.work), "go version go1.28.3 linux/amd64")
+        self.assertEqual(compiler.versions(self.work), {"version": "1.28.3", "bootstrap": "1.24.13"})
 
 
 class LocalToolchainPatch(unittest.TestCase):

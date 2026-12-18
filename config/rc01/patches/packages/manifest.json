@@ -2,36 +2,21 @@
   "packages": [
     {
       "feed": "packages",
-      "feed_revision": "48f609040f2e4beb16c1aa62af6a6aaafd2eb6cd",
       "path": "net/tailscale/Makefile",
       "patch": "100-tailscale-1.104.6.patch",
       "version": "1.104.6",
       "source_commit": "c54807352ae196919497b3f8fddc3cedf88368b9",
-      "source_url": "https://codeload.github.com/tailscale/tailscale/tar.gz/v1.104.6?",
       "source_sha256": "a6ea0771776ab9d3b93147cc221ad02f1b75073ce34380bb29d58b7df9863f44",
-      "released": "2026-11-11",
-      "go": "1.27.3",
-      "applied_sha256": "fd37627b8c18c449515fade9b82253dea9f5a8d105f58972d0cfffd7f56bde1c",
-      "go_mod_sha256": "78445100a34ff6384ec2f52d3aeae92d6c81584c4cf3257ca97f25a676985d7f",
-      "source_archive": "tailscale-1.104.6.tar.gz",
-      "source_hash_method": "upstream codeload tar.gz"
+      "applied_sha256": "fd37627b8c18c449515fade9b82253dea9f5a8d105f58972d0cfffd7f56bde1c"
     },
     {
       "feed": "nikki",
-      "feed_revision": "2f47af550bc2562f103b4966f494e456b0e0b931",
       "path": "mihomo-meta/Makefile",
       "patch": "110-mihomo-1.19.35.patch",
       "version": "1.19.35",
       "source_commit": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
-      "source_url": "https://github.com/MetaCubeX/mihomo.git",
       "source_sha256": "09bcb460cd46d3bd21aba7b5bad6e420655d196696e36ff3c4b261ece2053df9",
-      "source_epoch": 1797006900,
-      "released": "2026-12-12",
-      "go": "1.20",
-      "applied_sha256": "243a90c080620996eafecd4b1390c519b0ec7ab9b6fff1a7e8db65a6b6e7eb40",
-      "go_mod_sha256": "bff3a326039935c835d3c19716fd561255f077ee2d0075030adb1549129a3d05",
-      "source_archive": "mihomo-meta-1.19.35.tar.gz",
-      "source_hash_method": "OpenWrt dl_tar_pack: matches OpenWrt-nikki v1.27.0 (d529d348b3), commit epoch 1797006900"
+      "applied_sha256": "243a90c080620996eafecd4b1390c519b0ec7ab9b6fff1a7e8db65a6b6e7eb40"
     }
   ]
 }

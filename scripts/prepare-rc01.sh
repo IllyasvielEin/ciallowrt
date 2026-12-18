@@ -13,8 +13,14 @@ python3 -B scripts/rc01-layout.py --check-generated
 
 # Feeds are pinned to full commit IDs in config/rc01/feeds.conf; nothing is
 # resolved to a newer revision at build time.
-cp config/rc01/feeds.conf feeds.conf
-./scripts/feeds update -a
+case "$#:${1-}" in
+	0:|1:--feeds-only)
+		cp config/rc01/feeds.conf feeds.conf
+		./scripts/feeds update -a
+		;;
+	1:--skip-feeds) cmp config/rc01/feeds.conf feeds.conf ;;
+	*) echo "Usage: $0 [--feeds-only|--skip-feeds]" >&2; exit 2 ;;
+esac
 
 # Controlled patches, one "<feed>:<patch>" per line. Each one must apply
 # cleanly to the pinned checkout of its feed; any mismatch stops the build.
@@ -24,13 +30,19 @@ packages:config/rc01/patches/packages/100-tailscale-1.104.6.patch
 nikki:config/rc01/patches/packages/110-mihomo-1.19.35.patch
 daeuniverse:config/rc01/patches/honk/100-rc01-honk-source.patch'
 
+# Verify every patched feed before trusting its recipes, including setup-go's input.
 for entry in $rc01_patches; do
 	feed="${entry%%:*}"
-	patch="$root/${entry#*:}"
 	pin="$(sed -n "s/^src-git $feed .*\\^\\([0-9a-f]\\{40\\}\\)\$/\\1/p" config/rc01/feeds.conf)"
 	[ -n "$pin" ] && [ "$(git -C "feeds/$feed" rev-parse HEAD)" = "$pin" ] || {
 		echo "Feed $feed is not at its pinned commit" >&2; exit 1
 	}
+done
+[ "${1-}" != --feeds-only ] || exit 0
+
+for entry in $rc01_patches; do
+	feed="${entry%%:*}"
+	patch="$root/${entry#*:}"
 	if git -C "feeds/$feed" apply --reverse --check "$patch" 2>/dev/null; then
 		echo "Already applied to $feed: ${entry#*:}"
 		continue
@@ -64,7 +76,7 @@ mkdir -p files
 cp -a config/rc01/files/. files/
 chmod 755 files/etc/board.d/99-rc01-wireless files/etc/uci-defaults/89-rc01-bypass
 cp defconfig/qualcommbe-rc01.config .config
-# Override the combined fragments, then verify the normalized selection below.
+# Select the bootstrap before defconfig and check the normalized result below.
 python3 -B scripts/rc01-go-bootstrap.py configure .config
 make defconfig
 sh scripts/validate-rc01-config.sh .config

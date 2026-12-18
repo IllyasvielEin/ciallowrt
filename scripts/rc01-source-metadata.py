@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import re
+import runpy
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,8 +77,8 @@ def metadata():
         result["software"][entry["path"].split("/")[-2]] = entry
     result["software"]["nikki"] = {"version": value("feeds/nikki/nikki/Makefile", "PKG_VERSION"),
                                    "release": value("feeds/nikki/nikki/Makefile", "PKG_RELEASE")}
-    result["software"]["go"] = {"version": value("feeds/packages/lang/golang/golang1.27/Makefile", "GO_VERSION_MAJOR_MINOR") + "." + value("feeds/packages/lang/golang/golang1.27/Makefile", "GO_VERSION_PATCH"),
-                                "bootstrap": "1.24.13"}
+    go = runpy.run_path(str(ROOT / "scripts/validate-rc01-go-version.py"))
+    result["software"]["go"] = go["versions"](ROOT)
     result["software"]["dnsmasq"] = {"version": value("package/network/services/dnsmasq/Makefile", "PKG_UPSTREAM_VERSION"),
                                      "release": value("package/network/services/dnsmasq/Makefile", "PKG_RELEASE"),
                                      "zero_length_fix": re.search(r"^From ([0-9a-f]{40}) ", (ROOT / "package/network/services/dnsmasq/patches/015-Return-empty-block-from-blockdata-alloc-zero-len.patch").read_text(), re.M)[1]}

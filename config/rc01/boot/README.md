@@ -1,32 +1,31 @@
 # RC01 static boot validation
 
-The frozen identity-preserving MIBIB is included here. The selected U-Boot is
-not distributed in Git or artifacts: its additional changes have not been
-mapped to corresponding source. `materials.json` records its frozen identity
-and non-sensitive private-input transport metadata.
-
-CI receives the candidate only in the validation steps through the repository
-Actions secrets `RC01_UBOOT_R1_01` through `RC01_UBOOT_R1_11`. The verifier joins
-strictly bounded Base64 chunks, verifies the compressed identity, performs
-bounded gzip decompression and checks the exact decoded identity in memory.
-It never writes the candidate or its encoded contents to disk or artifacts.
-Build recipes and unit tests do not receive these secrets.
-
-For a private local file, run from the repository root:
+CI checks the frozen identity-preserving MIBIB against the layout, including
+both copies, their CRCs and the preserved identity records. Run the same
+check from the repository root with
 
 ```sh
-python3 -B scripts/verify-rc01-boot-materials.py --uboot <private-candidate-file>
+python3 -B scripts/verify-rc01-boot-materials.py --mibib-only
 ```
 
-`RC01_UBOOT_FILE` is an alternative local input. Symlinks, special files and
-wrong identities are rejected. Unit tests use a newly generated synthetic ELF
-and board DTB; they do not require private inputs or contain candidate code.
+The report records `boot_materials_scope=mibib-only` and
+`bootloader_validation=not-performed`. The `expected_bootloader_sha256`
+field comes from `materials.json`. CI receives no U-Boot binary.
 
-The verifier checks the MIBIB container and full mapping against
-`config/rc01/layout.json`, plus the candidate ELF and embedded board facts.
-It never executes the bootloader, writes NAND or validates on-device recovery.
-The 64 KiB ENV size is a reviewed static contract, not a CI measurement of
-import or save. The 256 KiB MIBIB container is not a raw image of the entire
-1 MiB partition; placement, old copies, NAND boundaries, ECC, selection and
-power-loss recovery require separate validation. No device identity data or
+To also verify a local U-Boot file, set `candidate` to its path and run
+
+```sh
+python3 -B scripts/verify-rc01-boot-materials.py --uboot "$candidate"
+```
+
+The verifier checks the file size, digest, ELF and embedded board DTB.
+It rejects symlinks and special files. Tests use a synthetic ELF and DTB.
+The candidate's additional changes have yet to be mapped to corresponding
+source, so the binary stays outside Git and published artifacts.
+
+The verifier never executes the bootloader or writes NAND. The 64 KiB ENV
+size comes from a static review. ENV import and save need separate testing.
+The 256 KiB MIBIB container covers only part of the 1 MiB partition. Placement,
+old copies, NAND boundaries, ECC, selection and power-loss recovery require
+separate validation. No device identity data or
 automatic flashing script is included.

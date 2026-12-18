@@ -31,8 +31,9 @@ UBI 中 kernel/rootfs/rootfs_data 卷 ID 为 0/1/2。
   仓库包含该表及完整静态解析器；生成器、模板来源及许可随准备资料另行交付。
 
 U-Boot 的附加修改尚未完整对应到源码，因此仓库和公开 artifact 不分发该二进制。
-CI 仅在物料验证步骤通过仓库 Actions 私密输入读取候选，内存校验后丢弃；
-编译、feeds 和单测不接收该输入。配置方式见 `config/rc01/boot/README.md`。
+CI 只静态校验公开 MIBIB 和布局。`expected_bootloader_sha256` 记录候选 U-Boot 的预期摘要，
+`bootloader_validation=not-performed` 表示本次构建没有读取或验证候选文件。
+持有本地候选文件时，可按 `config/rc01/boot/README.md` 另行静态校验。
 
 候选引导器的静态依据包括 C4 FIT、四个电口及 64 KiB 非冗余 ENV。
 APPSBLENV 分区为 512 KiB，擦除块 128 KiB，环境工具搜索范围为两个擦除块；
@@ -66,17 +67,18 @@ APPSBLENV 分区为 512 KiB，擦除块 128 KiB，环境工具搜索范围为两
 `SOURCE_DATE_EPOCH`、Go bootstrap 等；`rc01-source-metadata.py` 在构建后核验平台来源、
 补丁后的配方与 feed 提交并生成 `rc01-source-metadata.json`。CI 负责选择 bootstrap、缓存和发布前检查。
 
-本地安装项目要求的 OpenWrt 主机依赖后执行：
+CialloWrt 全量固件编译只在 GitHub Actions 中执行，严禁在本地开发机运行。
+本地安装项目要求的 OpenWrt 主机依赖后，可执行下列检查。
 
 ```sh
 python3 -B scripts/rc01-layout.py --check-generated
-python3 -B scripts/verify-rc01-boot-materials.py --uboot <本地候选文件>
+python3 -B scripts/verify-rc01-boot-materials.py --mibib-only
 sh scripts/prepare-rc01.sh
 python3 -B -m unittest discover -s tests/rc01 -v
-make -j4 download
-make -j4
-python3 -B scripts/verify-rc01-images.py bin/targets/qualcommbe/ipq95xx
 ```
+
+持有候选文件时，使用 `python3 -B scripts/verify-rc01-boot-materials.py --uboot "$candidate"` 同时检查 MIBIB 和 U-Boot。
+下载同一次构建的镜像后，可用 `python3 -B scripts/verify-rc01-images.py "$target_dir"` 复核。
 
 构建前回归先运行 `sh scripts/rc01-verify-inputs.sh --busybox-only /tmp/rc01-test-host`，
 再执行 `. /tmp/rc01-test-host/env.sh`。该模式只构建测试用 host BusyBox，不准备内核或无线源码。
@@ -104,9 +106,12 @@ BusyBox、锁定的 LuCI 和 host ucode。工作目录仅保存生成物，每�
 基础软件包含 Nikki/Mihomo、WireGuard、Tailscale Community、中文 LuCI、CA 证书、tcpdump、
 htop 和 zram；首启均不接管流量。核心与 LuCI 随固件重编，避免在线覆盖 ROM 核心占用 overlay。
 
-Actions 的 `go_bootstrap=external` 校验官方 Go 1.24.13 bootstrap 后从固定 feed 的源码构建工具链；
-`source` 使用源码链。`cold_cache=true` 跳过缓存恢复与保存。缓存、并行及串行重试统计
-随构建记录；软件版本与来源以产物的 `rc01-build-metadata.txt` 和 feed 提交为准。
+Actions 先用 `prepare-rc01.sh --feeds-only` 拉取并校验固定 feeds。
+`go_bootstrap=external` 时，`actions/setup-go@v6` 按 `golang-bootstrap/Makefile` 的版本安装 Go，关闭其自带缓存，
+以 `GOTOOLCHAIN=local go env GOROOT` 选择外部引导工具链。`source` 模式清空外部路径，使用源码引导链。
+两种模式均由 `--skip-feeds` 继续应用补丁和配置，最终编译器按 `GO_DEFAULT_VERSION` 选择并在构建后核验。
+本地不带参数运行准备脚本会完成全部准备步骤。`cold_cache=true` 跳过缓存恢复与保存。
+构建记录包含 Make 解析出的 ccache 编译器检查策略、缓存和重试统计。
 
 ## honk（实验，运行时未验证）
 
@@ -126,20 +131,20 @@ Actions 的 `go_bootstrap=external` 校验官方 Go 1.24.13 bootstrap 后从固�
   `vmlinux-btf`、`vmlinux-btf-builtin` 不会被安装，配置校验也拒绝它们。
 - 构建：`prepare-rc01.sh` 无条件安装 honk 相关包（原 `RC01_WITH_HONK` 开关已移除，设置它会报错），
   `defconfig/qualcommbe-rc01.config` 直接包含其选项（BTF、cgroup BPF、`kmod-sched-bpf`、`kmod-veth`、
-  nft 队列与 nfnetlink 队列、geo 数据等；不开启 XDP 套接字、BPF stream parser、kprobes 与主机 BPF 工具链），
-  `validate-rc01-config.sh` 要求这些符号都存在。构建后
-  `scripts/validate-rc01-honk-kernel.sh` 核对编译出的内核配置（BPF/CGROUP_BPF/NET_CLS_ACT/NET_XGRESS/
-  DEBUG_INFO_BTF/NET_NS/NF_TABLES_INET 为 `y`，VETH/NF_TABLES/NFT_CT/NFT_QUEUE/NETFILTER_NETLINK_QUEUE 等为 `y` 或 `m`）
-  和 `vmlinux` 的 `.BTF` 段。
+  nft 队列与 nfnetlink 队列、geo 数据等）。保留 `BPF_EVENTS` 以兼容可选的 UDP 与进程名识别，
+  honk 优先使用 netkit，保留 veth 回退。构建后 `scripts/validate-rc01-honk-kernel.sh` 核对内核配置和
+  `vmlinux` 的 `.BTF` 段，要求启用 BPF、BPF_EVENTS、NET_SCHED、NETKIT、CGROUP_BPF、NET_CLS_ACT、
+  NET_XGRESS、DEBUG_INFO_BTF、NET_NS 和 NF_TABLES_INET，允许 VETH 与 NFQUEUE 等以模块提供，
+  禁用 XDP 套接字和 BPF stream parser。
 - 与 Nikki 二选一：`89-rc01-bypass` 在存在 `/etc/config/honk` 时把 `honk.config.enabled` 设为 `0`；
   honk 包自带的 `90-honk-autostart` 在其后运行，只在该选项为空时才写入，所以全新镜像保持不自启。
   使用 `sysupgrade` 保留设置时，新镜像的首启脚本会再次执行，honk 同样回到停用，需手动重新启用。
   启用 honk 前先停用 Nikki，反之亦然；Nikki 预检会把运行或启用中的 honk 报告为冲突。
 - CI 的 Rust 依赖：honk 的 `build.sh` 用 cargo 构建 `honk-core --features ebpf,native-ui`，需要 Rust 稳定版
-  `1.100.0`（含 `aarch64-unknown-linux-musl` 目标）、eBPF 用 `nightly-2026-10-20`（`rust-src`、`llvm-tools`）
-  和经 SHA-256 校验的 `bpf-linker 0.11.0`，以及 `cmake`、`libclang-dev`、`clang`、`llvm`、`pkg-config`、`zstd`。
-  这些版本集中在工作流顶层 `env`（`RC01_HONK_*`），安装步骤在下载源码之后、编译之前，并对照下载的 honk 源码中的
-  `rust-toolchain.toml` 与 `.github/ci/pins.env`，不一致即失败。Cargo 注册表按 honk 标签缓存。
+  （含 `aarch64-unknown-linux-musl` 目标）、eBPF 用 nightly（`rust-src`、`llvm-tools`）
+  和经 SHA-256 校验的 `bpf-linker`，以及 `cmake`、`libclang-dev`、`clang`、`llvm`、`pkg-config`、`zstd`。
+  CI 核验 honk 源码包 SHA-256 后，从根目录和 `crates/honk-ebpf/` 下的 `rust-toolchain.toml` 读取版本，
+  从 `.github/ci/pins.env` 仅读取链接器版本和摘要。Cargo 缓存按平台和源码包摘要区分，可复用同平台缓存。
   `build.sh` 还会在编译时下载其固定的 doona 界面压缩包并校验 SHA-256，所以编译需要联网。
 - 待实机验证：`honk` 在 RC01 内核上的 eBPF 加载、TC/veth/`daens` 命名空间、NFQUEUE、cgroup 遥测，与 PPE 硬件加速及
   无线共存、LuCI 页面、启动/升级后的停用状态、与 Nikki 切换，以及 `honk-core` 的依赖库是否只含 libc、libgcc_s 与 libstdc++。
@@ -147,18 +152,18 @@ Actions 的 `go_bootstrap=external` 校验官方 Go 1.24.13 bootstrap 后从固�
 
 ## CI 验收范围
 
-CI 静态检查候选 MBN 与 MIBIB 的大小、摘要、格式和布局一致性，
+CI 静态检查 MIBIB 的大小、摘要、CRC、双副本和布局一致性，
 核对最终 DTB、环境映射、FIT 引用与 hash、ARM64 解压内存范围，以及 UBI CRC、卷 ID、
 factory/sysupgrade 载荷一致性、坏块预算和至少 32 MiB data 卷 LEB 空间。
 最终 SquashFS 中的布局契约、升级预检和状态采集脚本须与本次源码一致；
+同时检查 `honk-core`、`/etc/config/honk`、`89-rc01-bypass` 和 `90-honk-autostart` 是否存在。
 升级前检查全部 26 个分区的名称、位置和几何，以及身份区 ECC 和坏块状况。
 
 通过的构建交付 factory、sysupgrade、校验和、配置、feeds 与补丁记录、package manifest 及同批 APK/公钥，
 不包含签名私钥。未完成验收的 artifact 不能作为合格刷写材料。
 镜像包命名为 `rc01-identity-preserved-dhcp-complete-{run_number}`，
 包含同批布局契约、MIBIB 和静态验证记录；静态物料 artifact 同样不包含 U-Boot 二进制。
-`.github/workflows/verify-rc01.yml` 可用 `source_run_id` 对通过原生检查的当前布局产物重新验收，
-并核对提交、布局与物料身份。
+`build-rc01.yml` 在同一次运行中完成镜像验收与公开产物隐私检查，通过后才上传镜像。
 
 从同一次 Actions run 和 attempt 下载已验收镜像及 `rc01-symbols-{run_id}-{run_attempt}`，
 比对两包中的 `rc01-images.sha256`，并在镜像目录执行 `sha256sum -c rc01-images.sha256`。
@@ -216,7 +221,7 @@ Nikki 是默认受支持的透明代理；honk 为实验性、首启停用，且
 该脚本按正式mac80211 Build/Prepare删除vendored headers，不能在共享只读输入上运行。
 早期DFS对象脚本遗漏这一步所需的MHI桥接已移除；它不是生产构建额外要求。
 
-完整离线回归还使用 RC01_DNSMASQ_SOURCE、RC01_FIREWALL4_SOURCE，
+完整离线回归还使用 `RC01_FIREWALL4_SOURCE`，
 及本树 feeds/luci、feeds/nikki 中的固定 Git 对象；常规 kernel/wireless、BUSYBOX、UCODE、LuCI 变量仍按上文。
 这些离线输入必须对应固定来源，不以缺输入skip代替最终回归。对象编译和源码回归不生成可验收镜像；
 完整目标配置、模块链接、镜像及设备仍须另行验收。

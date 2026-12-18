@@ -1,6 +1,5 @@
 {
   "schema": 1,
-  "scope": "static-candidate-validation",
   "mibib": {
     "file": "mibib-front-bdata-r1.bin",
     "bytes": 262144,
@@ -18,15 +17,6 @@
     "environment": {
       "bytes": 65536,
       "evidence": "prior reviewed static disassembly; CI does not execute ENV import or save"
-    },
-    "input": "private Actions secrets or explicitly supplied local file",
-    "private_input": {
-      "codec": "gzip+base64",
-      "prefix": "RC01_UBOOT_R1_",
-      "chunks": 11,
-      "compressed_bytes": 316818,
-      "compressed_sha256": "900fd41e3c3845d0b85db1f769f5571d6d5acccde723757002981d7faf1b86d1",
-      "chunk_max_bytes": 42000
     }
   }
 }

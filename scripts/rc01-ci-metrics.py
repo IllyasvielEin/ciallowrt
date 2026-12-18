@@ -39,11 +39,15 @@ def main():
     destination.mkdir(parents=True, exist_ok=True)
     stats = destination / "ccache-stats.log"
     data = {"phase": phase, "recorded_at_unix": int(time.time()),
-            "ccache_compiler_check": os.environ.get("CCACHE_COMPILERCHECK"),
             "ccache_max_size": os.environ.get("CCACHE_MAXSIZE"),
             "cache_restore": {name: os.environ.get(name) for name in (
                 "RC01_COLD_CACHE", "RC01_DOWNLOADS_MATCHED_KEY", "RC01_COMPILER_MATCHED_KEY",
                 "RC01_DOWNLOADS_CACHE_OUTCOME", "RC01_COMPILER_CACHE_OUTCOME")}}
+    resolved = run(["make", "-s", "--no-print-directory", "-f",
+                    "scripts/rc01-ci-toolchain.mk", "rc01-ci-toolchain"])
+    data["toolchain_resolution"] = resolved
+    fields = dict(line.split("=", 1) for line in resolved.get("stdout", "").splitlines() if "=" in line)
+    data["ccache_compiler_check"] = fields.get("ccache_compiler_check", "openwrt-default")
     if phase == "prepare":
         stats.write_text("")
         # Actions must pass an expanded absolute path, not a literal $RUNNER_TEMP.
@@ -58,14 +62,10 @@ def main():
         ccache = Path("staging_dir/host/bin/ccache")
         data["ccache"] = (run([str(ccache.resolve()), "--show-log-stats", "--verbose"])
                           if ccache.is_file() else {"status": "build-did-not-reach-ccache"})
-        resolved = run(["make", "-s", "--no-print-directory", "-f",
-                        "scripts/rc01-ci-toolchain.mk", "rc01-ci-toolchain"])
-        data["toolchain_resolution"] = resolved
         data["tools"] = {}
         if resolved.get("exit_code") == 0:
-            for line in resolved["stdout"].splitlines():
-                name, separator, command = line.partition("=")
-                if separator and name in ("host_cc", "target_cc", "bpf_clang", "bpf_llvm_strip"):
+            for name, command in fields.items():
+                if name in ("host_cc", "target_cc", "bpf_clang", "bpf_llvm_strip"):
                     data["tools"][name] = identity(command)
     encoded = json.dumps(data, indent=2) + "\n"
     (destination / f"{phase}.json").write_text(encoded)

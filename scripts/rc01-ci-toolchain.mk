@@ -7,4 +7,5 @@ include $(INCLUDE_DIR)/bpf.mk
 endif
 .PHONY: rc01-ci-toolchain
 rc01-ci-toolchain:
-	@printf '%s\n' 'host_cc=$(HOSTCC_NOCACHE)' "target_cc=$$(command -v '$(TARGET_CC_NOCACHE)' || true)" 'bpf_clang=$(CLANG)' 'bpf_llvm_strip=$(LLVM_STRIP)'
+	@printf '%s\n' 'host_cc=$(HOSTCC_NOCACHE)' "target_cc=$$(command -v '$(TARGET_CC_NOCACHE)' || true)" 'bpf_clang=$(CLANG)' 'bpf_llvm_strip=$(LLVM_STRIP)' \
+		'ccache_compiler_check=$(or $(CCACHE_COMPILERCHECK),openwrt-default)'

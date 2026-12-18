@@ -1,7 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Check the compiled kernel for the honk variant, not just OpenWrt's Kconfig
-# requests: honk's eBPF datapath needs these options and the kernel's own BTF.
+# Verify the compiled kernel options and built-in BTF used by honk.
 set -eu
 usage='usage: validate-rc01-honk-kernel.sh kernel.config vmlinux'
 config="${1:?$usage}"
@@ -11,12 +10,17 @@ vmlinux="${2:?$usage}"
 
 # Built into the kernel (the NET_CLS_ACT and NF_TABLES_INET switches are bool).
 for symbol in \
-	BPF BPF_SYSCALL BPF_JIT CGROUPS CGROUP_BPF NET_CLS_ACT NET_XGRESS \
+	BPF BPF_SYSCALL BPF_JIT BPF_EVENTS NET_SCHED NETKIT CGROUPS CGROUP_BPF NET_CLS_ACT NET_XGRESS \
 	DEBUG_INFO_BTF NET_NS NF_TABLES_INET
 do
 	grep -Fqx "CONFIG_$symbol=y" "$config" || {
 		echo "honk kernel prerequisite missing: CONFIG_$symbol=y" >&2; exit 1
 	}
+done
+for symbol in BPF_STREAM_PARSER XDP_SOCKETS; do
+	if grep -Eq "^CONFIG_$symbol=[ym]\$" "$config"; then
+		echo "Unexpected honk kernel option: CONFIG_$symbol" >&2; exit 1
+	fi
 done
 # OpenWrt normally ships these as modules.
 for symbol in VETH NF_TABLES NFT_CT NFT_QUEUE NETFILTER_NETLINK_QUEUE NET_SCH_INGRESS NET_CLS_BPF; do

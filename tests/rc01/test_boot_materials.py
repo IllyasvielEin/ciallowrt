@@ -1,11 +1,12 @@
 """Frozen boot-material identity and adversarial container tests; no device I/O."""
-import base64
 import copy
 import gzip
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import struct
 import tempfile
 import unittest
@@ -54,18 +55,6 @@ def synthetic_uboot():
     return bytes(result)
 
 
-def private_fixture(material, data, compressed=None):
-    result = copy.deepcopy(material)
-    compressed = gzip.compress(data, mtime=0) if compressed is None else compressed
-    encoded = base64.b64encode(compressed).decode("ascii")
-    maximum = 128
-    values = [encoded[i:i + maximum] for i in range(0, len(encoded), maximum)]
-    result["private_input"] = {"codec": "gzip+base64", "prefix": "RC01_UBOOT_R1_", "chunks": len(values),
-        "compressed_bytes": len(compressed), "compressed_sha256": hashlib.sha256(compressed).hexdigest(), "chunk_max_bytes": maximum}
-    environ = {"RC01_UBOOT_R1_" + f"{i + 1:02d}": value for i, value in enumerate(values)}
-    return result, environ
-
-
 class BootMaterials(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -77,7 +66,6 @@ class BootMaterials(unittest.TestCase):
         cls.fixture_material = copy.deepcopy(cls.materials["uboot"])
         cls.fixture_material.update(bytes=len(cls.uboot), sha256=hashlib.sha256(cls.uboot).hexdigest(),
             dtb_gzip_offset=256, dtb_offset=16, provenance="synthetic test fixture; no candidate code")
-        cls.fixture_material, cls.fixture_environ = private_fixture(cls.fixture_material, cls.uboot)
 
     def repair(self, blob):
         for base in (0, 131072):
@@ -90,7 +78,10 @@ class BootMaterials(unittest.TestCase):
             materials["uboot"] = self.fixture_material
             (directory / "materials.json").write_text(json.dumps(materials))
             (directory / materials["mibib"]["file"]).write_bytes(self.mibib)
-            result = boot.verify(boot_dir=directory, environ=self.fixture_environ)
+            candidate = directory / "candidate"
+            candidate.write_bytes(self.uboot)
+            result = boot.verify(boot_dir=directory, uboot_path=candidate)
+        self.assertEqual(result["bootloader_validation"], "static")
         self.assertEqual(result["layout_id"], self.layout["layout_id"])
         self.assertEqual(result["runtime"], "not-performed")
         self.assertEqual(result["physical_acceptance"], "not-performed")
@@ -187,71 +178,27 @@ class BootMaterials(unittest.TestCase):
         self.assertNotIn("file", self.materials["uboot"])
         self.assertFalse(list(self.directory.glob("*.mbn")))
 
+    def test_cli_requires_one_mode_and_distinguishes_expected_from_checked(self):
+        command = [sys.executable, "-B", boot.__file__]
+        for args in ([], ["--mibib-only", "--uboot", "candidate"]):
+            self.assertEqual(subprocess.run(command + args, capture_output=True).returncode, 2)
+        result = json.loads(subprocess.check_output(command + ["--mibib-only"]))
+        self.assertEqual(result["boot_materials_scope"], "mibib-only")
+        self.assertEqual(result["bootloader_validation"], "not-performed")
+        self.assertEqual(result["expected_bootloader_sha256"], self.materials["uboot"]["sha256"])
+        self.assertNotIn("uboot", result)
 
-    def test_private_input_roundtrip_in_memory(self):
-        result = boot.load_uboot_input(self.fixture_material, environ=self.fixture_environ)
-        self.assertEqual(result, self.uboot)
-
-    def test_private_missing_chunk(self):
-        environ = dict(self.fixture_environ)
-        environ.pop(next(iter(environ)))
-        with self.assertRaisesRegex(ValueError, "missing or malformed"):
-            boot.load_uboot_input(self.fixture_material, environ=environ)
-
-    def test_private_bad_encoding_does_not_echo_input(self):
-        environ = dict(self.fixture_environ)
-        name = next(iter(environ))
-        value = "!" * len(environ[name])
-        environ[name] = value
-        with self.assertRaisesRegex(ValueError, "encoding invalid") as raised:
-            boot.load_uboot_input(self.fixture_material, environ=environ)
-        self.assertNotIn(value, str(raised.exception))
-
-    def test_private_compressed_identity(self):
-        material = copy.deepcopy(self.fixture_material)
-        material["private_input"]["compressed_sha256"] = "0" * 64
-        with self.assertRaisesRegex(ValueError, "compressed identity"):
-            boot.load_uboot_input(material, environ=self.fixture_environ)
-
-    def test_private_chunk_contract_and_lengths(self):
-        for field, value in (("chunks", 0), ("chunks", 17), ("chunk_max_bytes", 48001), ("compressed_bytes", 1048577)):
-            material = copy.deepcopy(self.fixture_material)
-            material["private_input"][field] = value
-            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
-                boot.load_uboot_input(material, environ=self.fixture_environ)
-        environ = dict(self.fixture_environ)
-        name = next(iter(environ))
-        environ[name] += "A"
-        with self.assertRaisesRegex(ValueError, "missing or malformed"):
-            boot.load_uboot_input(self.fixture_material, environ=environ)
-
-    def test_private_gzip_truncated_trailing_and_oversized(self):
-        original = gzip.compress(self.uboot, mtime=0)
-        for compressed in (original[:-1], original + b"trailing", original + gzip.compress(b"second", mtime=0),
-                           gzip.compress(self.uboot + b"excess", mtime=0)):
-            material, environ = private_fixture(self.fixture_material, self.uboot, compressed)
-            with self.subTest(compressed_length=len(compressed)), self.assertRaisesRegex(ValueError, "gzip truncated, trailing or oversized"):
-                boot.load_uboot_input(material, environ=environ)
-
-    def test_private_decoded_frozen_identity(self):
-        data = bytearray(self.uboot)
-        data[-1] ^= 1
-        material, environ = private_fixture(self.fixture_material, self.uboot, gzip.compress(data, mtime=0))
-        with self.assertRaisesRegex(ValueError, "frozen identity"):
-            boot.load_uboot_input(material, environ=environ)
-
-    def test_private_regular_local_file_and_environment_path(self):
+    def test_private_regular_local_file(self):
         with tempfile.TemporaryDirectory(prefix="rc01-boot-file-") as temporary:
             path = Path(temporary) / "fixture.elf"
             path.write_bytes(self.uboot)
-            self.assertEqual(boot.load_uboot_input(self.fixture_material, path, environ={}), self.uboot)
-            self.assertEqual(boot.load_uboot_input(self.fixture_material, environ={"RC01_UBOOT_FILE": str(path)}), self.uboot)
+            self.assertEqual(boot.load_uboot_input(self.fixture_material, path), self.uboot)
             link = Path(temporary) / "symlink"
             link.symlink_to(path)
             with self.assertRaisesRegex(ValueError, "unavailable or unsupported"):
-                boot.load_uboot_input(self.fixture_material, link, environ={})
+                boot.load_uboot_input(self.fixture_material, link)
             with self.assertRaisesRegex(ValueError, "bounded regular file"):
-                boot.load_uboot_input(self.fixture_material, Path(temporary), environ={})
+                boot.load_uboot_input(self.fixture_material, Path(temporary))
 
     def test_private_fifo_rejected_without_waiting(self):
         import os
@@ -259,7 +206,7 @@ class BootMaterials(unittest.TestCase):
             path = Path(temporary) / "fifo"
             os.mkfifo(path)
             with self.assertRaisesRegex(ValueError, "bounded regular file"):
-                boot.load_uboot_input(self.fixture_material, path, environ={})
+                boot.load_uboot_input(self.fixture_material, path)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       go_bootstrap:
-        description: 'Go bootstrap: verified official binary or full source chain'
+        description: 'Go bootstrap: setup-go or full source chain'
         type: choice
         required: true
         default: external
@@ -12,7 +12,7 @@ on:
           - external
           - source
       cold_cache:
-        description: 'Skip download/ccache restore and save; use fresh local caches'
+        description: 'Skip download, compiler and Cargo caches'
         type: boolean
         required: true
         default: false
@@ -28,18 +28,9 @@ concurrency:
 env:
   TARGET_DIR: bin/targets/qualcommbe/ipq95xx
   CCACHE_MAXSIZE: 3G
-  CCACHE_COMPILERCHECK: content
   RC01_GO_BOOTSTRAP_MODE: ${{ inputs.go_bootstrap }}
-  # honk build inputs, in one place. scripts/prepare-rc01.sh and the controlled
-  # patch config/rc01/patches/honk/100-rc01-honk-source.patch pin the same tag;
-  # the toolchain step below checks the Rust and bpf-linker pins against the
-  # downloaded honk source, and tests/rc01/test_honk.py checks the tag.
   RC01_HONK_TAG: v0.1.0-beta.7
   RC01_HONK_COMMIT: f7415d0ac505e330cf22bda562719d396e6b9a26
-  RC01_HONK_RUST_STABLE: 1.100.0
-  RC01_HONK_RUST_NIGHTLY: nightly-2026-10-20
-  RC01_HONK_BPF_LINKER_VERSION: 0.11.0
-  RC01_HONK_BPF_LINKER_SHA256: 10f62ba9ab7e544d538370552660efcb4f1a19153d5752bbf0f6b51f3bada450
   TZ: Asia/Singapore
 
 jobs:
@@ -49,7 +40,7 @@ jobs:
     timeout-minutes: 360
     steps:
       - name: Checkout custom source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -76,7 +67,7 @@ jobs:
         id: downloads_lookup
         if: ${{ !inputs.cold_cache }}
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: dl
           lookup-only: true
@@ -90,7 +81,7 @@ jobs:
         id: downloads_cache
         if: ${{ !inputs.cold_cache && steps.downloads_lookup.outputs.cache-matched-key != '' }}
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: dl
           key: ${{ steps.downloads_lookup.outputs.cache-matched-key }}
@@ -99,21 +90,21 @@ jobs:
         id: compiler_lookup
         if: ${{ !inputs.cold_cache }}
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .ccache
           lookup-only: true
-          key: rc01-ccache-v2-content-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-${{ hashFiles('defconfig/qualcommbe-rc01.config') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: rc01-ccache-v3-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-${{ hashFiles('defconfig/qualcommbe-rc01.config') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            rc01-ccache-v2-content-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-${{ hashFiles('defconfig/qualcommbe-rc01.config') }}-
-            rc01-ccache-v2-content-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-
+            rc01-ccache-v3-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-${{ hashFiles('defconfig/qualcommbe-rc01.config') }}-
+            rc01-ccache-v3-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-
 
 
       - name: Restore compiler cache
         id: compiler_cache
         if: ${{ !inputs.cold_cache && steps.compiler_lookup.outputs.cache-matched-key != '' }}
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .ccache
           key: ${{ steps.compiler_lookup.outputs.cache-matched-key }}
@@ -133,29 +124,17 @@ jobs:
           RC01_COMPILER_RESTORED_KEY: ${{ steps.compiler_cache.outputs.cache-matched-key }}
         run: python3 -B scripts/rc01-ci-cache.py
 
-      - name: Validate frozen partition table and U-Boot candidate
+      - name: Validate frozen MIBIB and layout
         id: boot_materials
-        env:
-          RC01_UBOOT_R1_01: ${{ secrets.RC01_UBOOT_R1_01 }}
-          RC01_UBOOT_R1_02: ${{ secrets.RC01_UBOOT_R1_02 }}
-          RC01_UBOOT_R1_03: ${{ secrets.RC01_UBOOT_R1_03 }}
-          RC01_UBOOT_R1_04: ${{ secrets.RC01_UBOOT_R1_04 }}
-          RC01_UBOOT_R1_05: ${{ secrets.RC01_UBOOT_R1_05 }}
-          RC01_UBOOT_R1_06: ${{ secrets.RC01_UBOOT_R1_06 }}
-          RC01_UBOOT_R1_07: ${{ secrets.RC01_UBOOT_R1_07 }}
-          RC01_UBOOT_R1_08: ${{ secrets.RC01_UBOOT_R1_08 }}
-          RC01_UBOOT_R1_09: ${{ secrets.RC01_UBOOT_R1_09 }}
-          RC01_UBOOT_R1_10: ${{ secrets.RC01_UBOOT_R1_10 }}
-          RC01_UBOOT_R1_11: ${{ secrets.RC01_UBOOT_R1_11 }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B scripts/verify-rc01-boot-materials.py > rc01-boot-materials.json
+          python3 -B scripts/verify-rc01-boot-materials.py --mibib-only > rc01-boot-materials.json
           python3 -B scripts/validate-rc01-public-artifacts.py config/rc01/boot config/rc01/layout.json rc01-boot-materials.json
 
       - name: Preserve static boot validation records
         if: ${{ steps.boot_materials.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rc01-static-boot-validation-${{ github.run_number }}
           if-no-files-found: error
@@ -177,24 +156,35 @@ jobs:
       - name: Run offline regression checks
         run: python3 -B -m unittest discover -s tests/rc01 -v
 
-      - name: Select and verify Go bootstrap before configuration
+      - name: Fetch pinned feeds and read the bootstrap recipe
+        id: feeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh scripts/prepare-rc01.sh --feeds-only 2>&1 | tee prepare.log
+          version="$(python3 -B scripts/rc01-go-bootstrap.py version)"
+          echo "bootstrap=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v6
+        if: inputs.go_bootstrap == 'external'
+        with:
+          go-version: ${{ steps.feeds.outputs.bootstrap }}
+          cache: false
+
+      - name: Prepare controlled patches and configuration
         shell: bash
         run: |
           set -euo pipefail
           case "$RC01_GO_BOOTSTRAP_MODE" in
             external)
-              bootstrap_root="$(python3 -B scripts/rc01-go-bootstrap.py install "$RUNNER_TEMP/rc01-go-bootstrap")"
-              echo "RC01_GO_BOOTSTRAP_ROOT=$bootstrap_root" >> "$GITHUB_ENV"
+              bootstrap_root="$(GOTOOLCHAIN=local go env GOROOT)"
+              test -n "$bootstrap_root"
               ;;
-            source) echo 'RC01_GO_BOOTSTRAP_ROOT=' >> "$GITHUB_ENV" ;;
+            source) bootstrap_root='' ;;
             *) echo 'Invalid bootstrap mode' >&2; exit 1 ;;
           esac
-
-      - name: Prepare pinned feeds, controlled patches and configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-          sh scripts/prepare-rc01.sh 2>&1 | tee prepare.log
+          export RC01_GO_BOOTSTRAP_ROOT="$bootstrap_root"
+          sh scripts/prepare-rc01.sh --skip-feeds 2>&1 | tee -a prepare.log
           ./scripts/diffconfig.sh > rc01.diffconfig
           echo "SOURCE_DATE_EPOCH=$(./scripts/get_source_date_epoch.sh)" >> "$GITHUB_ENV"
 
@@ -207,18 +197,35 @@ jobs:
             make -j1 V=s download 2>&1 | tee -a download.log
           fi
 
+      - name: Read honk toolchain pins
+        id: honk
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="$(make --no-print-directory -s -C feeds/daeuniverse/honk TOPDIR="$PWD" val.PKG_SOURCE)"
+          case "$source" in honk-*.tar.gz) ;; *) echo "Unexpected honk PKG_SOURCE '$source'" >&2; exit 1 ;; esac
+          hash="$(sed -n 's/^PKG_HASH:=//p' feeds/daeuniverse/honk/Makefile)"
+          python3 -B scripts/rc01-honk-toolchain.py "dl/$source" "$RC01_HONK_TAG" "$hash" >> "$GITHUB_OUTPUT"
+
       - name: Restore Cargo registry for honk
         if: ${{ !inputs.cold_cache }}
         continue-on-error: true
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: rc01-honk-cargo-${{ runner.os }}-${{ env.RC01_HONK_TAG }}
+          key: rc01-honk-cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.honk.outputs.archive_sha256 }}
+          restore-keys: |
+            rc01-honk-cargo-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install honk Rust toolchains and bpf-linker
+        env:
+          RC01_HONK_RUST_STABLE: ${{ steps.honk.outputs.stable }}
+          RC01_HONK_RUST_NIGHTLY: ${{ steps.honk.outputs.nightly }}
+          RC01_HONK_BPF_LINKER_VERSION: ${{ steps.honk.outputs.linker_version }}
+          RC01_HONK_BPF_LINKER_SHA256: ${{ steps.honk.outputs.linker_sha256 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -227,21 +234,6 @@ jobs:
           mkdir -p "$cargo_home/bin"
           export PATH="$cargo_home/bin:$PATH"
           echo "$cargo_home/bin" >> "$GITHUB_PATH"
-          # The toolchain pins come from the honk source that make download fetched;
-          # a different pin there means these workflow constants are stale. The
-          # archive is the recipe's PKG_SOURCE: a restored dl/ may still hold older
-          # honk tarballs.
-          source="$(make --no-print-directory -s -C feeds/daeuniverse/honk TOPDIR="$PWD" val.PKG_SOURCE)"
-          case "$source" in honk-*.tar.gz) ;; *) echo "Unexpected honk PKG_SOURCE '$source'" >&2; exit 1 ;; esac
-          archive="dl/$source"
-          [ -f "$archive" ] || { echo "Expected downloaded honk source archive $archive" >&2; exit 1; }
-          top="honk-${RC01_HONK_TAG#v}"
-          pin() { tar -xzOf "$archive" "$top/$1" | sed -n "s/^$2 *= *\"\(.*\)\"\$/\1/p;s/^$2=\(.*\)\$/\1/p"; }
-          same() { [ "$1" = "$2" ] || { echo "honk $3 is '$1' in the source but '$2' in the workflow" >&2; exit 1; }; }
-          same "$(pin rust-toolchain.toml channel)" "$RC01_HONK_RUST_STABLE" 'stable Rust'
-          same "$(pin crates/honk-ebpf/rust-toolchain.toml channel)" "$RC01_HONK_RUST_NIGHTLY" 'eBPF nightly Rust'
-          same "$(pin .github/ci/pins.env BPF_LINKER_VERSION)" "$RC01_HONK_BPF_LINKER_VERSION" 'bpf-linker version'
-          same "$(pin .github/ci/pins.env BPF_LINKER_SHA256)" "$RC01_HONK_BPF_LINKER_SHA256" 'bpf-linker sha256'
           rustup toolchain install "$RC01_HONK_RUST_STABLE" --profile minimal --target aarch64-unknown-linux-musl
           rustup toolchain install "$RC01_HONK_RUST_NIGHTLY" --profile minimal --component rust-src,llvm-tools
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
@@ -290,7 +282,7 @@ jobs:
       - name: Upload build observations
         if: ${{ !cancelled() && steps.build_metrics.outcome == 'success' && steps.metrics_privacy.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rc01-build-observations-${{ github.run_number }}-${{ github.run_attempt }}
           retention-days: 14
@@ -336,10 +328,11 @@ jobs:
             echo "honk=$(sed -n 's/^PKG_VERSION:=//p' feeds/daeuniverse/honk/Makefile)-r$(sed -n 's/^PKG_RELEASE:=//p' feeds/daeuniverse/honk/Makefile)"
             echo "honk_tag=$RC01_HONK_TAG"
             echo "honk_source_commit=$RC01_HONK_COMMIT"
-            echo "honk_source_sha256=$(sed -n 's/^PKG_HASH:=//p' feeds/daeuniverse/honk/Makefile)"
-            echo "honk_rust_stable=$RC01_HONK_RUST_STABLE"
-            echo "honk_rust_nightly=$RC01_HONK_RUST_NIGHTLY"
-            echo "honk_bpf_linker=$RC01_HONK_BPF_LINKER_VERSION"
+            echo "honk_source_sha256=${{ steps.honk.outputs.archive_sha256 }}"
+            echo "honk_rust_stable=${{ steps.honk.outputs.stable }}"
+            echo "honk_rust_nightly=${{ steps.honk.outputs.nightly }}"
+            echo "honk_bpf_linker=${{ steps.honk.outputs.linker_version }}"
+            echo "honk_bpf_linker_sha256=${{ steps.honk.outputs.linker_sha256 }}"
             echo "honk_runtime=not-verified"
             echo "rc01_cma_mib=320"
             echo "qcn9274_hw1_mlo=false"
@@ -348,18 +341,21 @@ jobs:
             echo "pcie_rx_allocator=slab; original resource profile"
             echo "q6_remoteproc=disabled; unbound"
             echo "go_bootstrap_mode=$RC01_GO_BOOTSTRAP_MODE"
-            echo "go_bootstrap_version=1.24.13"
-            if [ "$RC01_GO_BOOTSTRAP_MODE" = external ]; then
-              echo "go_bootstrap_archive_sha256=1fc94b57134d51669c72173ad5d49fd62afb0f1db9bf3f798fd98ee423f8d730"
-            fi
+            echo "go_bootstrap_version=${{ steps.feeds.outputs.bootstrap }}"
             echo "go_compiler=$go_compiler"
-            echo "ccache_compiler_check=$CCACHE_COMPILERCHECK"
             echo "cold_cache=${{ inputs.cold_cache }}"
             echo "physical_acceptance=not-performed"
             echo 'layout_id=rc01-identity-preserved-r1'
-            echo 'boot_materials_scope=static-candidate-validation'
-            echo 'bootloader_runtime=not-performed'
-            echo 'bootloader_sha256=86092e052a2dcc734e3a84572f544bd4f00061f8746d75d659c2d063511316cc'
+            python3 -B - "$RUNNER_TEMP/rc01-metrics/prepare.json" <<'PYMETADATA'
+          import json
+          import sys
+          with open(sys.argv[1]) as source:
+              print("ccache_compiler_check=" + json.load(source)["ccache_compiler_check"])
+          with open("rc01-boot-materials.json") as source:
+              boot = json.load(source)
+          for field in ("boot_materials_scope", "bootloader_validation", "expected_bootloader_sha256"):
+              print(f"{field}={boot[field]}")
+          PYMETADATA
             echo "lan_address_mode=dhcp-client"
             echo "dhcp_client_hostname=RC01"
             echo "fan_pwm_output=push-pull"
@@ -384,18 +380,9 @@ jobs:
         if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
         run: python3 -B scripts/validate-rc01-public-artifacts.py "$TARGET_DIR" key-build.pub public-key.pem
 
-      - name: Preserve unverified images before acceptance checks
-        if: ${{ !cancelled() && steps.firmware.outcome == 'success' && steps.image_privacy.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: rc01-identity-preserved-unverified-images
-          if-no-files-found: error
-          retention-days: 7
-          path: ${{ env.TARGET_DIR }}/
-
       - name: Upload matching package archives
         if: ${{ !cancelled() && steps.firmware.outcome == 'success' && steps.image_privacy.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rc01-packages-${{ github.run_number }}
           if-no-files-found: error
@@ -411,7 +398,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B scripts/validate-rc01-go-version.py
           for module in ath12k.ko ath12k_wifi7.ko qcom-ppe.ko emc2305.ko; do
             test -n "$(find build_dir -type f -name "$module" -print -quit)"
           done
@@ -466,22 +452,10 @@ jobs:
           PYTEST
 
       - name: Verify static boot contracts and image budget
-        env:
-          RC01_UBOOT_R1_01: ${{ secrets.RC01_UBOOT_R1_01 }}
-          RC01_UBOOT_R1_02: ${{ secrets.RC01_UBOOT_R1_02 }}
-          RC01_UBOOT_R1_03: ${{ secrets.RC01_UBOOT_R1_03 }}
-          RC01_UBOOT_R1_04: ${{ secrets.RC01_UBOOT_R1_04 }}
-          RC01_UBOOT_R1_05: ${{ secrets.RC01_UBOOT_R1_05 }}
-          RC01_UBOOT_R1_06: ${{ secrets.RC01_UBOOT_R1_06 }}
-          RC01_UBOOT_R1_07: ${{ secrets.RC01_UBOOT_R1_07 }}
-          RC01_UBOOT_R1_08: ${{ secrets.RC01_UBOOT_R1_08 }}
-          RC01_UBOOT_R1_09: ${{ secrets.RC01_UBOOT_R1_09 }}
-          RC01_UBOOT_R1_10: ${{ secrets.RC01_UBOOT_R1_10 }}
-          RC01_UBOOT_R1_11: ${{ secrets.RC01_UBOOT_R1_11 }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B scripts/verify-rc01-boot-materials.py > "$TARGET_DIR/rc01-boot-materials.json"
+          python3 -B scripts/verify-rc01-boot-materials.py --mibib-only | cmp - "$TARGET_DIR/rc01-boot-materials.json"
           cmp config/rc01/layout.json "$TARGET_DIR/rc01-layout.json"
           cmp config/rc01/boot/mibib-front-bdata-r1.bin "$TARGET_DIR/rc01-mibib-front-bdata-r1.bin"
           python3 -B scripts/verify-rc01-images.py "$TARGET_DIR" | tee "$TARGET_DIR/rc01-image-validation.json"
@@ -493,7 +467,7 @@ jobs:
 
       - name: Upload verified images and build metadata
         if: ${{ success() && steps.verified_privacy.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rc01-identity-preserved-dhcp-complete-${{ github.run_number }}
           if-no-files-found: error
@@ -510,7 +484,7 @@ jobs:
 
       - name: Upload matching debug symbols
         if: ${{ success() && steps.verified_privacy.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rc01-symbols-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
@@ -524,7 +498,7 @@ jobs:
 
       - name: Upload failure logs
         if: ${{ failure() && steps.logs_privacy.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rc01-failure-logs-${{ github.run_number }}
           if-no-files-found: ignore
@@ -538,7 +512,7 @@ jobs:
       - name: Save downloads even after validation failure
         if: ${{ !cancelled() && !inputs.cold_cache && steps.cache_state.outputs.downloads_save == 'true' && steps.downloads.outcome == 'success' && steps.build_metrics.outcome == 'success' && (steps.firmware.outcome == 'success' || steps.firmware.outcome == 'failure') }}
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: dl
           key: ${{ steps.downloads_lookup.outputs.cache-primary-key }}
@@ -546,7 +520,7 @@ jobs:
       - name: Save compiler objects even after validation failure
         if: ${{ !cancelled() && !inputs.cold_cache && steps.cache_state.outputs.compiler_save == 'true' && steps.build_metrics.outcome == 'success' && (steps.firmware.outcome == 'success' || steps.firmware.outcome == 'failure') }}
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .ccache
           key: ${{ steps.compiler_lookup.outputs.cache-primary-key }}

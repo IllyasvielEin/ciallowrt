@@ -1,29 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Install the pinned official Go bootstrap, or validate RC01's selection."""
+"""Select and verify RC01's source or external Go bootstrap."""
 
 import argparse
-import hashlib
 import os
-from pathlib import Path, PurePosixPath
-import posixpath
+from pathlib import Path
 import re
-import shutil
+import runpy
 import subprocess
 import sys
-import tarfile
-import tempfile
-import urllib.error
-import urllib.request
 
-
-# Official release metadata: https://go.dev/dl/?mode=json&include=all
-VERSION = "1.24.13"
-HOST_OS = "linux"
-HOST_ARCH = "amd64"
-ARCHIVE_URL = f"https://go.dev/dl/go{VERSION}.{HOST_OS}-{HOST_ARCH}.tar.gz"
-ARCHIVE_SHA256 = "1fc94b57134d51669c72173ad5d49fd62afb0f1db9bf3f798fd98ee423f8d730"
-ARCHIVE_SIZE = 78709986
+ROOT = Path(__file__).resolve().parents[1]
+bootstrap_version = runpy.run_path(str(ROOT / "scripts/validate-rc01-go-version.py"))["bootstrap_version"]
 BUILD_SYMBOL = "CONFIG_GOLANG_BUILD_BOOTSTRAP"
 ROOT_SYMBOL = "CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT"
 
@@ -70,97 +58,15 @@ def check(value):
             print(result.stderr, end="", file=sys.stderr)
         return result.stdout.strip()
 
-    expected = f"go version go{VERSION} {HOST_OS}/{HOST_ARCH}"
+    expected = f"go version go{bootstrap_version(ROOT)} linux/amd64"
     if probe("version") != expected:
         raise BootstrapError(f"bootstrap must report exactly: {expected}")
     identity = probe("env", "GOROOT", "GOHOSTOS", "GOHOSTARCH").splitlines()
-    if (len(identity) != 3 or identity[1:] != [HOST_OS, HOST_ARCH]
+    if (len(identity) != 3 or identity[1:] != ["linux", "amd64"]
             or not Path(identity[0]).is_absolute()
             or Path(identity[0]).resolve() != root):
         raise BootstrapError("bootstrap GOROOT or host platform does not match its installation")
     return root
-
-
-def download(archive):
-    print(f"Downloading {ARCHIVE_URL}", file=sys.stderr)
-    digest = hashlib.sha256()
-    size = 0
-    with urllib.request.urlopen(ARCHIVE_URL, timeout=60) as response, archive.open("wb") as output:
-        while chunk := response.read(1024 * 1024):
-            size += len(chunk)
-            if size > ARCHIVE_SIZE:
-                raise BootstrapError("bootstrap archive exceeds its pinned size")
-            digest.update(chunk)
-            output.write(chunk)
-    if size != ARCHIVE_SIZE or digest.hexdigest() != ARCHIVE_SHA256:
-        raise BootstrapError("bootstrap archive size or SHA256 does not match the official release")
-
-
-def extract(archive, destination):
-    """Preflight every member, then apply Python's data filter during extraction."""
-    def within_go(member, directory):
-        target = Path(directory) / member.name
-        go_root = Path(directory) / "go"
-        if not target.resolve().is_relative_to(go_root):
-            raise BootstrapError(f"archive member escapes Go root: {member.name}")
-        if member.issym() or member.islnk():
-            base = target.parent if member.issym() else Path(directory)
-            if not (base / member.linkname).resolve().is_relative_to(go_root):
-                raise BootstrapError(f"archive link escapes Go root: {member.name}")
-        return tarfile.data_filter(member, directory)
-
-    with tarfile.open(archive, "r:gz") as source:
-        members = source.getmembers()
-        seen = set()
-        for member in members:
-            path = PurePosixPath(member.name)
-            if (path.is_absolute() or not path.parts or path.parts[0] != "go"
-                    or ".." in path.parts or "\\" in member.name or str(path) in seen):
-                raise BootstrapError(f"unsafe or duplicate archive member: {member.name}")
-            seen.add(str(path))
-            if not (member.isdir() or member.isfile() or member.issym() or member.islnk()):
-                raise BootstrapError(f"unsupported archive member: {member.name}")
-            if member.issym() or member.islnk():
-                target = member.linkname
-                if member.issym():
-                    target = posixpath.join(posixpath.dirname(member.name), target)
-                target_path = PurePosixPath(posixpath.normpath(target))
-                if (target_path.is_absolute() or not target_path.parts
-                        or target_path.parts[0] != "go" or "\\" in member.linkname):
-                    raise BootstrapError(f"archive link escapes Go root: {member.name}")
-            within_go(member, str(destination))
-        # The filter runs again as links are created; this also blocks link chains
-        # which would redirect a later member outside the extraction directory.
-        source.extractall(destination, members=members, filter=within_go)
-
-
-def require_empty(destination):
-    if not destination.is_dir() or any(destination.iterdir()):
-        raise BootstrapError("install destination must be a dedicated empty directory")
-
-
-def install(value):
-    destination = safe_path(str(value))
-    if not destination.exists():
-        destination.mkdir(mode=0o700)
-    require_empty(destination)
-    # Keep unverified downloads and incomplete extraction outside the destination.
-    with tempfile.TemporaryDirectory(prefix=".rc01-go-", dir=destination.parent) as temporary:
-        staging = Path(temporary)
-        archive = staging / "bootstrap.tar.gz"
-        download(archive)
-        unpacked = staging / "unpacked"
-        unpacked.mkdir()
-        extract(archive, unpacked)
-        check_structure(unpacked / "go")
-        require_empty(destination)
-        root = destination / "go"
-        (unpacked / "go").rename(root)
-        try:
-            return check(root)
-        except Exception:
-            shutil.rmtree(root)
-            raise
 
 
 def selected_lines(root):
@@ -196,18 +102,20 @@ def validate_config(config, requested_root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("install", "check"):
-        commands.add_parser(name).add_argument("root")
+    commands.add_parser("version")
+    commands.add_parser("check").add_argument("root")
     for name in ("configure", "validate-config"):
         commands.add_parser(name).add_argument("config")
     arguments = parser.parse_args()
     try:
-        if arguments.command in ("install", "check"):
-            print(globals()[arguments.command](arguments.root))
+        if arguments.command == "version":
+            print(bootstrap_version(ROOT))
+        elif arguments.command == "check":
+            print(check(arguments.root))
         else:
             action = configure if arguments.command == "configure" else validate_config
             action(arguments.config, os.environ.get("RC01_GO_BOOTSTRAP_ROOT", ""))
-    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError, urllib.error.URLError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"RC01 Go bootstrap: {error}", file=sys.stderr)
         return 1
     return 0

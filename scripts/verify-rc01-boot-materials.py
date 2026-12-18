@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
-import binascii
 import hashlib
 import importlib.util
 import json
@@ -169,70 +167,42 @@ def verify_uboot(data, material, *, check_identity=True):
             "configured_copper_ports": 4, "environment_contract": material["environment"], "runtime": "not-performed"}
 
 
-
-def load_uboot_input(material, path=None, environ=None):
-    """Read a bounded regular local file or decode private CI chunks in memory."""
-    environ = os.environ if environ is None else environ
-    path = path if path is not None else environ.get("RC01_UBOOT_FILE")
+def load_uboot_input(material, path):
+    """Read only a bounded regular file, without following a symlink."""
     expected = material["bytes"]
     require(type(expected) is int and 0 < expected <= 1048576, "U-Boot input size contract")
-    if path is not None:
-        descriptor = None
-        try:
-            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            info = os.fstat(descriptor)
-            require(stat.S_ISREG(info.st_mode) and info.st_size == expected, "U-Boot input must be a bounded regular file")
-            with os.fdopen(descriptor, "rb") as source:
-                descriptor = None
-                data = source.read(expected + 1)
-        except OSError:
-            raise VerificationError("U-Boot input file unavailable or unsupported") from None
-        finally:
-            if descriptor is not None:
-                os.close(descriptor)
-    else:
-        transport = material["private_input"]
-        require(transport["codec"] == "gzip+base64" and transport["prefix"] == "RC01_UBOOT_R1_", "U-Boot private codec contract")
-        count, maximum, compressed_bytes = transport["chunks"], transport["chunk_max_bytes"], transport["compressed_bytes"]
-        require(all(type(value) is int for value in (count, maximum, compressed_bytes)) and
-                1 <= count <= 16 and 1 <= maximum <= 48000 and 0 < compressed_bytes <= 1048576,
-                "U-Boot private transport bounds")
-        encoded_bytes = ((compressed_bytes + 2) // 3) * 4
-        require(count == (encoded_bytes + maximum - 1) // maximum, "U-Boot private chunk count contract")
-        chunks = []
-        for index in range(count):
-            value = environ.get(transport["prefix"] + f"{index + 1:02d}")
-            size = min(maximum, encoded_bytes - maximum * index)
-            require(isinstance(value, str) and len(value) == size and value.isascii(), "U-Boot private input missing or malformed")
-            chunks.append(value)
-        encoded = "".join(chunks)
-        try:
-            compressed = base64.b64decode(encoded, validate=True)
-        except (ValueError, binascii.Error):
-            raise VerificationError("U-Boot private input encoding invalid") from None
-        require(len(compressed) == compressed_bytes and base64.b64encode(compressed).decode("ascii") == encoded,
-                "U-Boot private input encoding or length mismatch")
-        require(hashlib.sha256(compressed).hexdigest() == transport["compressed_sha256"], "U-Boot private compressed identity mismatch")
-        decompressor = zlib.decompressobj(31)
-        try:
-            data = decompressor.decompress(compressed, expected + 1)
-        except zlib.error:
-            raise VerificationError("U-Boot private gzip invalid") from None
-        require(decompressor.eof and not decompressor.unused_data and not decompressor.unconsumed_tail and len(data) == expected,
-                "U-Boot private gzip truncated, trailing or oversized")
+    descriptor = None
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(descriptor)
+        require(stat.S_ISREG(info.st_mode) and info.st_size == expected, "U-Boot input must be a bounded regular file")
+        with os.fdopen(descriptor, "rb") as source:
+            descriptor = None
+            data = source.read(expected + 1)
+    except OSError:
+        raise VerificationError("U-Boot input file unavailable or unsupported") from None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
     verify_identity(data, material, "U-Boot")
     return data
 
 
-def verify(layout_path=ROOT / "config/rc01/layout.json", boot_dir=ROOT / "config/rc01/boot", uboot_path=None, environ=None):
+def verify(layout_path=ROOT / "config/rc01/layout.json", boot_dir=ROOT / "config/rc01/boot", uboot_path=None):
     layout = layout_contract.load_layout(layout_path)
     layout_contract.check_generated(layout)
     directory = Path(boot_dir)
     materials = json.loads((directory / "materials.json").read_text())
     require(materials["uboot"]["environment"]["bytes"] == layout["environment"]["bytes"], "U-Boot ENV contract mismatch")
-    result = {"layout_id": layout["layout_id"], "scope": "static-candidate-validation", "runtime": "not-performed", "physical_acceptance": "not-performed"}
+    uboot = materials["uboot"]
+    result = {"layout_id": layout["layout_id"], "runtime": "not-performed",
+              "physical_acceptance": "not-performed",
+              "boot_materials_scope": "mibib-only", "bootloader_validation": "not-performed",
+              "expected_bootloader_sha256": uboot["sha256"]}
     result["mibib"] = verify_mibib((directory / materials["mibib"]["file"]).read_bytes(), layout, materials["mibib"])
-    result["uboot"] = verify_uboot(load_uboot_input(materials["uboot"], uboot_path, environ), materials["uboot"])
+    if uboot_path is not None:
+        result["uboot"] = verify_uboot(load_uboot_input(uboot, uboot_path), uboot)
+        result.update(boot_materials_scope="mibib-and-uboot", bootloader_validation="static")
     return result
 
 
@@ -240,6 +210,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layout", type=Path, default=ROOT / "config/rc01/layout.json")
     parser.add_argument("--boot-dir", type=Path, default=ROOT / "config/rc01/boot")
-    parser.add_argument("--uboot", type=Path, help="private local candidate; otherwise use private CI inputs")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--mibib-only", action="store_true", help="check the public partition table only")
+    mode.add_argument("--uboot", type=Path, help="also check a local U-Boot candidate")
     args = parser.parse_args()
     print(json.dumps(verify(args.layout, args.boot_dir, args.uboot), indent=2))

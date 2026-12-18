@@ -71,12 +71,12 @@ def make_feed(project, name, files):
     return git(feed, "rev-parse", "HEAD")
 
 
-def make_project(work, defconfig="", extra_scripts=("rc01-go-bootstrap.py",)):
+def make_project(work, defconfig=""):
     project = Path(work) / "project"
     for directory in ("scripts", "config/rc01/files/etc/board.d", "config/rc01/files/etc/uci-defaults",
                       "defconfig", "test-bin"):
         (project / directory).mkdir(parents=True, exist_ok=True)
-    for name in ("prepare-rc01.sh", "rc01-layout.py", "kconfig.pl", *extra_scripts):
+    for name in ("prepare-rc01.sh", "rc01-layout.py", "rc01-go-bootstrap.py", "validate-rc01-go-version.py"):
         shutil.copy2(ROOT / "scripts" / name, project / "scripts" / name)
     for relative in ("config/rc01/layout.json", "config/rc01/layout.mk",
                      "package/emortal/rc01-platform/files/rc01-layout.sh"):
@@ -92,6 +92,7 @@ def make_project(work, defconfig="", extra_scripts=("rc01-go-bootstrap.py",)):
     manifest = {item["feed"]: item for item in json.loads((PATCHES / "packages/manifest.json").read_text())["packages"]}
     pins = {
         "packages": make_feed(project, "packages", {
+            "lang/golang/golang-bootstrap/Makefile": (FIXTURES / "golang-bootstrap/Makefile").read_text(),
             "lang/golang/golang-compiler.mk": (FIXTURES / "golang-compiler.mk").read_text(),
             "lang/golang/golang-host-build.mk": (FIXTURES / "golang-host-build.mk").read_text(),
             manifest["packages"]["path"]: preimage_from_patch(
@@ -126,12 +127,12 @@ esac
     return project
 
 
-def run_prepare(project, python, extra_env=None):
+def run_prepare(project, python, extra_env=None, args=()):
     events = project / "events"
     events.unlink(missing_ok=True)
     env = clean_environ() | {"PATH": str(project / "test-bin") + os.pathsep + os.environ["PATH"],
                              "RC01_TEST_PYTHON": python, "RC01_TEST_EVENTS": str(events)} | (extra_env or {})
-    result = subprocess.run(["sh", "scripts/prepare-rc01.sh"], cwd=project, env=env,
+    result = subprocess.run(["sh", "scripts/prepare-rc01.sh", *args], cwd=project, env=env,
                             capture_output=True, text=True)
     return result, (events.read_text().splitlines() if events.exists() else [])
 

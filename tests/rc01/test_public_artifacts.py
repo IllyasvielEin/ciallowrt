@@ -1,6 +1,8 @@
 import base64
 import importlib.util
 import json
+import os
+from unittest import mock
 from pathlib import Path
 import re
 import tempfile
@@ -66,11 +68,13 @@ class PublicArtifacts(unittest.TestCase):
             self.assertIn(f"id: {category}", workflow)
             self.assertIn(f"steps.{category}.outcome == 'success'", workflow)
         self.assertIn('validate-rc01-public-artifacts.py "$TARGET_DIR" "$RUNNER_TEMP/rc01-symbols"', workflow)
-        symbols = workflow.split("- name: Upload matching debug symbols\n")[1].split("\n      - name:", 1)[0]
-        self.assertIn("steps.verified_privacy.outcome == 'success'", symbols)
-        self.assertIn("path: ${{ runner.temp }}/rc01-symbols/", symbols)
 
-    def test_build_guide_has_no_abbreviated_site_endpoint(self):
-        guide = (ROOT / "docs/rc01-build.md").read_text()
-        if re.search(r"(?<![0-9A-Za-z])(?:\.\d{1,3}){1,3}:\d+", guide):
-            self.fail("build guide contains an abbreviated site address")
+        symbols = next(step for step in workflow.split("      - ") if "runner.temp }}/rc01-symbols/" in step)
+        self.assertIn("steps.verified_privacy.outcome == 'success'", symbols)
+
+    def test_daeuniverse_attribution_is_public(self):
+        with mock.patch.dict(os.environ, GITHUB_ACTOR="daeuniverse", GITHUB_REPOSITORY_OWNER="daeuniverse"):
+            patterns = guard.identities()
+        for path in ("config/rc01/patches/honk/100-rc01-honk-source.patch", "config/rc01/feeds.conf",
+                     "defconfig/qualcommbe-rc01.config"):
+            self.assertEqual(guard.inspect_text((ROOT / path).read_text(), patterns), set())
