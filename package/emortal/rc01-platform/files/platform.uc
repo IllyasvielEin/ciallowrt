@@ -158,6 +158,24 @@ function ppe_direct_switch(path) {
 		if (unregistered) { push(nodes, { node: int(unregistered[1]), registered: false }); continue; }
 		let parsed = token_groups('node ' + line);
 		let values = length(parsed) == 1 ? parsed[0].values : null;
+		// 0688 appends two indented counter lines to each registered node.
+		if (match(line, /^\s+(ring_stats|down_pending):/)) {
+			let prev = nodes[length(nodes) - 1];
+			if (!prev?.registered || values == null || !counters_only(values) ||
+				(exists(values, 'ring_stats') && !match(values.ring_stats, /^[01]$/))) {
+				result.status = 'malformed';
+				return result;
+			}
+			for (let key, value in values) {
+				if (index([ 'node', 'running', 'faulted' ], key) >= 0 || exists(prev.counters, key) ||
+					substr(value, 0, 1) == '-') {
+					result.status = 'malformed';
+					return result;
+				}
+				prev.counters[key] = value;
+			}
+			continue;
+		}
 		if (values == null || !counters_only(values) || !match(values.node || '', /^[0-9]+$/) ||
 			!match(values.running || '', /^[01]$/) || !match(values.faulted || '', /^[01]$/)) {
 			result.status = 'malformed';

@@ -33,21 +33,21 @@ def function(source, name):
     return source[match.start():end] + "\n"
 
 
-def ppe_source(path):
+def ppe_source(path, source=PPE):
     if KERNEL:
-        return (Path(KERNEL) / PPE).read_text()
-    # ppe_flowtable.c is created in 0507. Replay its actual ordered patches
+        return (Path(KERNEL) / source).read_text()
+    # Replay the ordered patches creating and modifying this PPE file
     # without requiring a downloaded kernel for ordinary offline tests.
     for patch in sorted((ROOT / "target/linux/qualcommbe/patches-6.18").glob("*.patch")):
         selected = []
         for part in re.split(r"(?m)(?=^--- (?:a/|/dev/null))", patch.read_text()):
-            if re.search(r"^\+\+\+ b/" + re.escape(PPE) + r"(?:\s|$)", part, re.M):
+            if re.search(r"^\+\+\+ b/" + re.escape(source) + r"(?:\s|$)", part, re.M):
                 selected.append(part)
         if selected:
             subprocess.run(["patch", "-s", "--batch", "--fuzz=0", "-p1"],
                            input="".join(selected), text=True, cwd=path,
                            capture_output=True, check=True)
-    return (path / PPE).read_text()
+    return (path / source).read_text()
 
 
 class CompiledBridgeCode(unittest.TestCase):

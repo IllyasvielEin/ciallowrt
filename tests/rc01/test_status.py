@@ -404,7 +404,11 @@ class AccelerationDiagnostics(StatusFixture):
         cases = {
             "resource_stats": ["host active:x capacity:1\n", "failure stage:a enoent:1\nfailure stage:a enoent:2\n",
                                "host active:1 active:2\n", "garbage\x00\n", "\n"],
-            "direct_switch": ["node:0 ring:1 running:2 faulted:0\n", "node:x unregistered\n", "\n"],
+            "direct_switch": ["node:0 ring:1 running:2 faulted:0\n", "node:x unregistered\n", "\n",
+                              "  ring_stats:1\n", "node:0 unregistered\n  down_pending:0\n",
+                              PPE_DS + "  ring_stats:1 ring:1\n", PPE_DS + "  ring_stats:1\n  down_pending:0 ring_stats:0\n",
+                              PPE_DS + "  ring_stats:2\n", PPE_DS + "  down_pending:-1\n",
+                              PPE_DS + "  ring_stats:1 samples:x\n", PPE_DS + "  down_pending:0 running:0\n"],
         }
         for name, texts in cases.items():
             for text in texts:
@@ -468,6 +472,76 @@ class AccelerationDiagnostics(StatusFixture):
                 self.assertEqual(record["status"], "malformed")
                 self.assertEqual(set(record), {"source", "status"})
 
+    def build_formatter(self, code):
+        directory = Path(self.temporary.name + "-cc")
+        directory.mkdir()
+        self.addCleanup(shutil.rmtree, directory)
+        (directory / "show.c").write_text(code)
+        built = subprocess.run([shutil.which("cc"), "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-parameter",
+                                str(directory / "show.c"), "-o", str(directory / "show")], capture_output=True, text=True)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        return directory
+
+    @unittest.skipUnless(shutil.which("cc"), "host cc is required to run the kernel formatter")
+    def test_kernel_direct_switch_output_is_read_by_the_collector(self):
+        import test_flowtable as flowtable
+        with tempfile.TemporaryDirectory(prefix="rc01-ppe-source-") as temporary:
+            path = "drivers/net/ethernet/qualcomm/ppe/ppe_ds.c"
+            show = flowtable.function(flowtable.ppe_source(Path(temporary), path), "ppe_ds_stats_show")
+        code = r"""
+#include <stdio.h>
+#include <string.h>
+typedef unsigned long long u64;
+struct seq_file { void *private; };
+#define seq_printf(s, ...) printf(__VA_ARGS__)
+#define mutex_lock(l)
+#define mutex_unlock(l)
+#define spin_lock_irqsave(l, f) ((void)sizeof(f))
+#define spin_unlock_irqrestore(l, f)
+#define READ_ONCE(v) (v)
+#define atomic64_read(p) (*(p))
+#define ktime_get_ns() 10000ULL
+#define NSEC_PER_USEC 1000
+#define div_u64(x, y) ((x) / (y))
+enum { PPE_DS_RX, PPE_DS_FILL, PPE_DS_COMPLETE };
+static unsigned ds_ring_stats;
+struct ppe_ds_ring_stats {
+    unsigned pending, high_water, consecutive, longest;
+    u64 stall_samples, last_progress_ns;
+};
+struct qcom_ppe_ds {
+    unsigned ring, queue, running, faulted;
+    long long down_desc, up_desc, refilled, released, index_updates, refill_failures,
+              poll_retries, refill_wakes, tx_deferred, irq_count[3];
+    struct ppe_ds_ring_stats down_stats, up_stats;
+    u64 samples, interval[4];
+};
+struct ppe_ds_provider { int num_nodes; struct qcom_ppe_ds *nodes[3]; };
+""" + show + r"""
+int main(int argc, char **argv) {
+    ds_ring_stats = argc > 1;
+    struct qcom_ppe_ds a = { .running=1, .samples=~0ULL, .down_stats={.pending=7, .last_progress_ns=1000} };
+    struct qcom_ppe_ds b = { .faulted=1, .samples=3, .irq_count={4,5,6} };
+    struct ppe_ds_provider provider = { 3, { &a, NULL, &b } };
+    struct seq_file seq = { &provider };
+    return ppe_ds_stats_show(&seq, NULL);
+}
+"""
+        directory = self.build_formatter(code)
+        for args in ([], ["enabled"]):
+            with self.subTest(args=args):
+                output = subprocess.check_output([directory / "show", *args], text=True)
+                self.write("sys/kernel/debug/ppe/direct_switch", output)
+                record = self.ppe()["direct_switch"]
+                self.assertEqual(record["status"], "ok", output)
+                first, middle, last = record["nodes"]
+                self.assertEqual(middle, {"node": 1, "registered": False})
+                self.assertEqual(first["counters"]["ring_stats"], str(len(args)))
+                self.assertEqual(first["counters"]["samples"], str(2**64 - 1))
+                self.assertEqual(first["counters"]["down_age_us"], "9")
+                self.assertEqual(last["counters"]["samples"], "3")
+                self.assertEqual(last["counters"]["irq_complete"], "6")
+
     @unittest.skipUnless(shutil.which("cc"), "host cc is required to run the kernel formatter")
     def test_kernel_resource_output_is_read_by_the_collector(self):
         # Run the real ppe_ft_resource_stats_show() (0684) with stubbed kernel
@@ -528,13 +602,7 @@ int main(int argc, char **argv) {
     return 0;
 }
 '''
-        directory = Path(self.temporary.name + "-cc")
-        directory.mkdir()
-        self.addCleanup(shutil.rmtree, directory)
-        (directory / "show.c").write_text(code)
-        built = subprocess.run([shutil.which("cc"), "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-parameter",
-                                str(directory / "show.c"), "-o", str(directory / "show")], capture_output=True, text=True)
-        self.assertEqual(built.returncode, 0, built.stderr)
+        directory = self.build_formatter(code)
         expected = {(): {"rules": "0", "slots_budget": "0"}, ("z",): {"rules": "3", "slots_budget": "5"}}
         for args, quarantine in expected.items():
             with self.subTest(zombies=bool(args)):
