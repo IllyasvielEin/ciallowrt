@@ -281,8 +281,7 @@ function guard_unknown(detail) {
 		sample_reason: null, failures: null, latched: null, latch_reason: null };
 }
 
-function fan_protection(root, now, guard) {
-	let read = bounded(root + GUARD_STATE, 4096);
+function fan_protection(root, now, guard, read) {
 	let r = guard_record(read), status = 'current', detail = null;
 	if (r == null)
 		return guard_unknown(read.status == 'ok' ? 'malformed' : read.status);
@@ -463,12 +462,11 @@ function netled_report(data) {
 	return report;
 }
 
-function netled_state(root, uci, now, processes) {
+function netled_state(read, uci, now, processes) {
 	let configured = enabled(uci?.get('rc01_netled', 'main', 'enabled'));
 	let pids = map(filter(processes, p => p.name == 'rc01-netled'), p => p.pid);
 	let result = { source: NETLED_STATE, sampled_at: now, configured_enabled: configured,
 		controller: length(pids) == 1 ? 'running' : length(pids) ? 'multiple' : 'absent', age: null, report: null };
-	let read = bounded(root + NETLED_STATE, 8192);
 	let report = read.status == 'ok' ? netled_report(read.data) : null;
 	if (!configured)
 		result.status = 'disabled';
@@ -480,22 +478,22 @@ function netled_state(root, uci, now, processes) {
 		result.status = read.status == 'ok' ? 'malformed' : read.status;
 	else if (index(pids, report.pid) < 0)
 		result.status = 'not-running';
-	else if (now == null || now > report.valid_until)
+	else if (now == null || now < report.updated_at || now > report.valid_until)
 		result.status = 'stale';
 	else
 		result.status = 'ok';
-	if (report != null && now != null) result.age = now - report.updated_at;
+	if (report != null && now != null && now >= report.updated_at) result.age = now - report.updated_at;
 	if (result.status == 'ok') result.report = report;
 	return result;
 }
 
 export function connectivity(uci) {
-	return netled_state('', uci, uptime(''), scan_processes(''));
+	let read = bounded(NETLED_STATE, 8192);
+	return netled_state(read, uci, uptime(''), scan_processes(''));
 }
 
 export function collect(root, uci, cache) {
 	root = root || '';
-	let now = uptime(root);
 	let read = (c, s, k) => uci?.get(c, s, k);
 	let board = text(root + '/tmp/sysinfo/board_name');
 	let temperatures = [], fans = [], ports = [], processes;
@@ -535,13 +533,18 @@ export function collect(root, uci, cache) {
 	let nss = nss_temperature(temperatures);
 	let fan = length(fans) == 1 ? fans[0] : null;
 	let guard = filter(processes, p => p.name == 'rc01-fan-guard');
+	// A daemon may publish a new sample during collection. Read both
+	// records before taking the shared clock used to evaluate their ages.
+	let guard_read = bounded(root + GUARD_STATE, 4096);
+	let netled_read = bounded(root + NETLED_STATE, 8192);
+	let now = uptime(root);
 	let fan_state = {
 		controller: length(fans) == 1 ? 'found' : length(fans) ? 'ambiguous' : 'missing',
 		temperature: nss,
 		// Process presence only: it does not show that protection is working.
 		guard_process: length(guard) == 1 ? 'running' : length(guard) ? 'multiple' : 'absent',
 		trend: fan_trend(cache, now, { celsius: nss.celsius, rpm: fan?.rpm, pwm: fan?.pwm, health: fan?.health }),
-		protection: fan_protection(root, now, guard)
+		protection: fan_protection(root, now, guard, guard_read)
 	};
 	return {
 		schema: 1, board, supported: board == 'xiaomi,be10000',
@@ -559,7 +562,7 @@ export function collect(root, uci, cache) {
 			overlay_available_bytes: overlay ? overlay.bavail * overlay.frsize : null },
 		ppe: ppe_state(root, now),
 		sfp: sfp_state(root, uci, now, filter(ports, p => p.name == 'sfp')[0], processes),
-		connectivity: netled_state(root, uci, now, processes),
+		connectivity: netled_state(netled_read, uci, now, processes),
 		proxy: { nikki_installed: executable(root + '/usr/libexec/mihomo'),
 			nikki_enabled: enabled(read('nikki', 'config', 'enabled')),
 			daed_enabled: enabled(read('daed', 'config', 'enabled')),

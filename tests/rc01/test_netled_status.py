@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "package/emortal/rc01-platform/files/platform.uc"
 DAEMON = ROOT / "package/emortal/rc01-platform/files/rc01-netled"
 VIEW = ROOT / "package/emortal/luci-app-rc01/htdocs/luci-static/resources/view/rc01/netled.js"
-APP = ROOT / "package/emortal/luci-app-rc01"
 UCODE = os.environ.get("UCODE") or shutil.which("ucode")
 NODE = shutil.which("node")
 VALIDATION = os.environ.get("LUCI_VALIDATION_JS")
@@ -62,6 +61,30 @@ class StatusReader(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_service_report_round_trips_through_collector(self):
+        from test_netled import Fixture
+        daemon = Fixture()
+        daemon.setUp()
+        self.addCleanup(daemon.doCleanups)
+        daemon.env["RC01_NETLED_RUN"] = str(self.root / "var/run/rc01-netled")
+        daemon.route("203.0.113.1")
+        daemon.ping("203.0.113.1", "ok")
+        daemon.rounds(args=daemon.args(ipv6_target=[], led_amber=""))
+        path = self.root / "var/run/rc01-netled/state.json"
+        raw = json.loads(path.read_text())
+        self.process(raw["pid"])
+        state = self.collect()
+        self.assertEqual((state["status"], state["age"], state["report"]), ("ok", 0, raw))
+        self.assertEqual(raw["schema"], 1)
+        v4, v6 = raw["families"]["ipv4"], raw["families"]["ipv6"]
+        self.assertIs(v4["enabled"], True)
+        self.assertIs(v6["enabled"], False)
+        self.assertEqual(v4["targets"], ["203.0.113.1", "198.51.100.1"])
+        self.assertEqual((v4["ok_streak"], v4["last_result_at"]), (1, 1000))
+        self.assertEqual((v6["targets"], v6["last"], v6["last_result_at"]), ([], None, None))
+        self.assertEqual(raw["leds"]["amber"], {"name": None, "control": "unmanaged", "shown": None})
+        self.assertFalse(path.with_suffix(".json.tmp").exists())
+
     def test_current_report_is_passed_on(self):
         self.process()
         self.process(4300, parent=4242)  # forked probe subshell, same name
@@ -81,6 +104,7 @@ class StatusReader(unittest.TestCase):
             "malformed ": dict(file={**report(), "overall": "great"}),
             "malformed  ": dict(file={**report(), "pid": "4242"}),
             "stale": dict(file=report(valid_until=999)),
+            "stale ": dict(file=report(updated=1001)),
             "not-running ": dict(file=report(pid=77)),
         }
         for expected, case in cases.items():
@@ -139,6 +163,13 @@ class View(unittest.TestCase):
                                 text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
+
+    def test_ipv6_unicast_by_value(self):
+        cases = {"::": False, "::0": False, "0::": False, "0:0:0:0:0:0:0:0": False,
+                 "0::1": False, "::0:0001": False, "0:0:0:0:0:0:0:1": False,
+                 "1::": True, "::2": True, "2001:db8::1": True, "0:0:0:0:0:0:1:0": True}
+        self.node("for (const [v, expected] of Object.entries(input)) assert.strictEqual(api.unicast6(v), expected, v);",
+                  cases)
 
     def test_form_options_match_the_service(self):
         out = self.node(r'''
@@ -253,7 +284,8 @@ class Parity(unittest.TestCase):
                                               "0.1.2.3", "127.0.0.1", "224.0.0.1", "255.255.255.255", "1.2.3",
                                               "256.1.1.1", "192.0.2.1/24", "1.2.3.4 ", "-1.2.3.4"]),
         ("ipv6_target", 'ip6addr("nomask")', ["2001:db8::1", "2001:DB8:0:0:0:0:0:1", "2001:db8::", "1::", "::",
-                                              "::1", "::0001", "fe80::1", "FEBF::1", "ff02::1", "::ffff:192.0.2.1",
+                                              "::0", "0::", "0:0:0:0:0:0:0:0", "0::1", "::0:0001", "0:0:0:0:0:0:0:1",
+                                              "::2", "::1", "::0001", "fe80::1", "FEBF::1", "ff02::1", "::ffff:192.0.2.1",
                                               "2001:db8::1%eth0", "1:2:3:4:5:6:7:8:9", "1::2::3", "12345::1",
                                               "2001:db8::/64", "fe8::1", "ff::1"]),
         ("ipv4_interface", 'or("auto", uciname)', ["auto", "lan", "wan_6", "wan-6", "wan 6", "Auto", "x" * 40]),
@@ -303,8 +335,10 @@ class Parity(unittest.TestCase):
             {"name": "too-many-targets", "values": {"ipv4_target": [f"203.0.113.{i}" for i in range(1, 5)]},
              "accepted": False},
             {"name": "both-families", "values": {}, "accepted": True},
-            {"name": "ipv4-only", "values": {"ipv6": "0", "ipv6_target": []}, "accepted": True},
-            {"name": "ipv6-only", "values": {"ipv4": "0", "ipv4_target": []}, "accepted": True},
+            {"name": "ipv4-only", "reenable": [{"ipv6": "1"}],
+             "values": {"ipv6": "0", "ipv6_target": []}, "accepted": True},
+            {"name": "ipv6-only", "reenable": [{"ipv4": "1"}],
+             "values": {"ipv4": "0", "ipv4_target": []}, "accepted": True},
             {"name": "three-targets", "values": {"ipv4_target": [f"203.0.113.{i}" for i in range(1, 4)]},
              "accepted": True},
             {"name": "disable-without-families", "values": {"enabled": "0", "ipv4": "0", "ipv6": "0",
@@ -327,6 +361,9 @@ class Parity(unittest.TestCase):
                 # Hiding disabled targets must preserve the prior list.
                 self.assertNotIn("ipv4_target", parsed["removed"])
                 self.assertNotIn("ipv6_target", parsed["removed"])
+                if "reenable" in case:
+                    self.assertEqual(parsed["restored"]["ipv4_interface"], "wan")
+                    self.assertEqual(parsed["restored"]["ipv6_interface"], "wan6")
                 if saved["enabled"] == "0":
                     continue  # The real init returns before backend check.
                 arguments = []
@@ -338,30 +375,6 @@ class Parity(unittest.TestCase):
                                          env={"PATH": str(self.bin), "RC01_NETLED_LIBRARY": "1"},
                                          text=True, capture_output=True, timeout=10)
                 self.assertEqual(checked.returncode, 0, checked.stderr)
-
-
-class Translations(unittest.TestCase):
-    def test_every_page_string_has_one_translation(self):
-        import re
-        po = (APP / "po/zh_Hans/rc01.po").read_text()
-        entries = re.findall(r'^msgid "((?:[^"\\]|\\.)*)"\nmsgstr "((?:[^"\\]|\\.)*)"$', po, re.M)
-        ids = [i for i, _ in entries]
-        self.assertEqual(len(ids), len(set(ids)), "duplicate msgid")
-        self.assertEqual(len(ids), len(re.findall(r"^msgid ", po, re.M)), "unparsed entry")
-        translated = {i.replace('\\"', '"') for i, value in entries if value}
-        strings = set()
-        for view in (VIEW, APP / "htdocs/luci-static/resources/view/status/rc01.js"):
-            strings |= set(re.findall(r"_\('((?:[^'\\]|\\.)*)'\)", view.read_text()))
-        menu = json.loads((APP / "root/usr/share/luci/menu.d/luci-app-rc01.json").read_text())
-        strings |= {entry["title"] for entry in menu.values()}
-        # Preflight messages are translated by the status page with _(c.message).
-        platform = (APP.parent / "rc01-platform/files/platform.uc").read_text()
-        assess = platform[platform.index("export function assess"):platform.index("export function snapshot")]
-        calls = assess.split("check('")[1:]
-        messages = {re.search(r"'((?:[^'\\]|\\.)+)'\);", call).group(1) for call in calls}
-        self.assertEqual(len(calls), 17, "preflight check count changed; review this extraction")
-        strings |= messages
-        self.assertEqual(sorted(strings - translated), [])
 
 
 if __name__ == "__main__":

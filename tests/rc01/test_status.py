@@ -76,17 +76,9 @@ class StatusFixture(unittest.TestCase):
         return json.loads(result.stdout)
 
     def run_status(self, target="hardware"):
-        source = f'import {{ collect, assess }} from {json.dumps(str(MODULE))};\n'
-        source += "let values = " + json.dumps(self.config) + ";\n"
-        source += '''let uci = {
-          get: (c, s, k) => values[c]?.[s]?.[k],
-          foreach: (c, t, fn) => { for (let s, v in values[c] || {}) if (v['.type'] == t) fn(v); }
-        };\n'''
-        source += f"let state = collect({json.dumps(str(self.root))}, uci);\n"
-        source += f"print(sprintf('%J', {{ state, result: assess(state, {json.dumps(target)}) }}));\n"
-        result = subprocess.run([UCODE, "-"], input=source, capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        return self.run_script(
+            "let state = collect(root, uci);\n"
+            f"print(sprintf('%J', {{ state, result: assess(state, {json.dumps(target)}) }}));")
 
     def levels(self, result):
         return {entry["code"]: entry["level"] for entry in result["result"]["checks"]}
@@ -698,6 +690,29 @@ print(sprintf('%J', map([ 'hardware', 'nikki' ], t =>
 
     def protection(self):
         return self.fan()["fan"]["protection"]
+
+    def test_guard_clock_is_sampled_after_reading_the_record(self):
+        self.write("proc/sys/kernel/random/boot_id", self.BOOT)
+        self.guard()
+        self.guard_record(updated_uptime=1001, sampled_uptime=1001)
+        path = self.root / "var/run/rc01-fan-guard.json"
+        data = path.read_text()
+        path.unlink()
+        os.mkfifo(path)
+        # Opening the pipe blocks until the collector opens the record. Advance
+        # the clock while the read is pending, then release the complete record.
+        with subprocess.Popen(["sh", "-c", 'exec > "$1"; echo 1002 > "$2"; printf %s "$3"',
+                               "writer", path, self.root / "proc/uptime", data]) as writer:
+            try:
+                state = self.fan()
+                self.assertEqual(writer.wait(timeout=5), 0)
+            finally:
+                if writer.poll() is None:
+                    writer.kill()
+        protection = state["fan"]["protection"]
+        self.assertEqual((protection["status"], protection["age"]), ("current", 1))
+        self.assertEqual(state["sampled_at"]["uptime"], 1002)
+        self.assertEqual(state["fan"]["trend"]["samples"][-1]["t"], 1002)
 
     def test_guard_record_is_current_only_for_the_running_instance(self):
         self.write("proc/sys/kernel/random/boot_id", self.BOOT)

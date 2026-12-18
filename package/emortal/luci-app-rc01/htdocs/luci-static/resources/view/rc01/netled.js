@@ -135,8 +135,12 @@ function unicast4(value) {
 
 function unicast6(value) {
 	const v = value.toLowerCase();
-	if (!/^[0-9a-f:]+$/.test(v) || v.length > 39 || v === '::' || /^::0{0,3}1$/.test(v)) return false;
-	const first = v.split(':')[0];
+	if (!/^[0-9a-f:]+$/.test(v) || v.length > 39) return false;
+	// LuCI has checked the syntax. Omitted groups, including a trailing group, are zero.
+	const groups = v.split(':');
+	const last = parseInt(groups.pop() || '0', 16);
+	if (last <= 1 && groups.every(group => /^0*$/.test(group))) return false;
+	const first = groups[0];
 	return !(first.length === 4 && (/^ff/.test(first) || /^fe[89ab]/.test(first)));
 }
 
@@ -196,6 +200,7 @@ return view.extend({
 			o.default = 'auto';
 			o.datatype = 'or("auto", uciname)';
 			o.rmempty = false;
+			o.retain = true;
 			o.depends(key, '1');
 		}
 

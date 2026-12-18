@@ -33,10 +33,10 @@ const realForm = Object.create(Form.prototype);
 const E = (tag, attrs, children) => ({ tag, attrs, children });
 
 async function check(test) {
-    const original = { enabled: '1', ipv4: '1', ipv6: '1', ipv4_target: ['203.0.113.1'],
-        ipv6_target: ['2001:db8::1'], ipv4_interface: 'auto', ipv6_interface: 'auto',
+    const original = test.stored || { enabled: '1', ipv4: '1', ipv6: '1', ipv4_target: ['203.0.113.1'],
+        ipv6_target: ['2001:db8::1'], ipv4_interface: 'wan', ipv6_interface: 'wan6',
         interval: '30', timeout: '2', fail_count: '3', recover_count: '2' };
-    const values = { ...original, ...test.values };
+    let values = { ...original, ...test.values };
     const saved = { ...original };
     const options = {};
     const removed = [];
@@ -92,7 +92,14 @@ async function check(test) {
         { declare: () => () => Promise.resolve({}) }, { add() {} }, {}, {}, E, value => value);
     await page.render([null, []]);
     const results = await Promise.allSettled(Object.values(options).map(option => option.parse('main')));
-    return { name: test.name, accepted: results.every(result => result.status === 'fulfilled'),
+    // Reload from the saved UCI values before making the options visible again.
+    const restored = {};
+    for (const changes of test.reenable || []) {
+        values = { ...saved, ...changes };
+        for (const [name, option] of Object.entries(options))
+            if (option.isActive('main')) restored[name] = option.formvalue('main');
+    }
+    return { name: test.name, restored, accepted: results.every(result => result.status === 'fulfilled'),
         errors: results.filter(result => result.status === 'rejected').map(result => String(result.reason)),
         saved, removed };
 }

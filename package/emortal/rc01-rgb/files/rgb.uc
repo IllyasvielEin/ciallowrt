@@ -311,6 +311,18 @@ export function show(ctx, rgb) {
 	return ok;
 }
 
+// Compare against the last successful publication. Animation colours
+// change every frame but are never part of the report.
+export function status(last, f, failed) {
+	let rgb = ANIMATED[f.mode] ? null : f.rgb;
+	if (last && last.mode == f.mode && last.period == f.period && last.level == f.level &&
+	    last.led_write_failed == failed && last.fallback == f.fallback && last.detail === f.detail &&
+	    (!rgb || rgb[0] == last.rgb[0] && rgb[1] == last.rgb[1] && rgb[2] == last.rgb[2]))
+		return null;
+	return { mode: f.mode, level: f.level, period: f.period, fallback: f.fallback,
+		detail: f.detail, led_write_failed: failed, rgb };
+}
+
 function scale(rgb, value) {
 	return map(rgb, c => clamp((c * value + 127) / 255, 0, 255));
 }

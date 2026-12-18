@@ -17,6 +17,8 @@ import tempfile
 import time
 import unittest
 
+from test_rgb import watch_foreign_controls
+
 ROOT = Path(__file__).resolve().parents[2]
 FILES = ROOT / "package/emortal/rc01-platform/files"
 SERVICE = FILES / "rc01-sfp-led"
@@ -71,6 +73,7 @@ class SfpLed(unittest.TestCase):
         self.work = Path(self.temporary.name)
         self.led = self.work / "sys/class/leds/green:sfp"
         self.led.mkdir(parents=True)
+        watch_foreign_controls(self, self.work, {"green:sfp"})
         self.available("none timer netdev sfp-sfp:los " + PRESENT)
         # The state /etc/init.d/led leaves: netdev on sfp, link tx rx.
         self.kernel_select("netdev")
@@ -176,6 +179,13 @@ rc01_sfp_step
                 self.run_shell("rc01_sfp_step; rc01_sfp_step")
                 self.assertEqual(self.writes(), ["none", "netdev"])
                 self.assert_netdev_policy()
+
+    def test_failed_trigger_write_leaves_netdev_in_place(self):
+        # Sysfs still lists the trigger but rejects the write.
+        self.available("none timer netdev")
+        self.run_shell("rc01_sfp_step && exit 1; rc01_sfp_restore")
+        self.assert_netdev_policy()
+        self.assertEqual(self.writes(), [])
 
     def test_present_trigger_lost_falls_back_to_netdev(self):
         for action in ("rc01_sfp_step", "rc01_sfp_restore"):
@@ -284,7 +294,9 @@ rc01_sfp_restore
                 try:
                     self.assertTrue(self.wait_for(lambda: self.selected() == PRESENT))
                     self.kernel_select("timer")
-                    time.sleep(0.4)
+                    log = self.work / "syslog"
+                    self.assertTrue(self.wait_for(lambda: log.exists() and
+                                                  "trigger changed to 'timer'" in log.read_text()))
                     process.send_signal(signal.SIGTERM)
                     self.assertEqual(process.wait(timeout=5), 0)
                 finally:

@@ -77,13 +77,12 @@ try {
 		if (!ok && !write_failed)
 			log('LED write failed; retrying');
 		write_failed = !ok;
-		// Animation frames are not recorded; the status changes with the
-		// mode, period, telemetry detail or a write failure.
-		let status = sprintf('%J\n', { mode: f.mode, level: f.level, period: f.period,
-			fallback: f.fallback, detail: f.detail, led_write_failed: write_failed,
-			ignored_options: cfg.problems, rgb: rgb.ANIMATED[f.mode] ? null : f.rgb, pid: PID });
-		if (status != last_status && writefile(STATUS + '.tmp', status) != null && rename(STATUS + '.tmp', STATUS))
-			last_status = status;
+		let status = rgb.status(last_status, f, write_failed);
+		if (status) {
+			let data = sprintf('%J\n', { ...status, ignored_options: cfg.problems, pid: PID });
+			if (writefile(STATUS + '.tmp', data) == length(data) && rename(STATUS + '.tmp', STATUS))
+				last_status = status;
+		}
 		if (!stopping)
 			sleep(f.delay);
 	}

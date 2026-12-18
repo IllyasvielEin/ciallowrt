@@ -13,6 +13,9 @@ msgstr "状态"
 msgid "Service"
 msgstr "服务"
 
+msgid "RGB status is unavailable"
+msgstr "无法获取 RGB 状态"
+
 msgid "Service disabled at boot"
 msgstr "服务未设为开机启动"
 

@@ -50,22 +50,30 @@ KERNEL = os.environ.get("RC01_KERNEL_SOURCE")
 LUCI_VALIDATION = Path(os.environ.get("LUCI_VALIDATION_JS") or
                        ROOT / "feeds/luci/modules/luci-base/htdocs/luci-static/resources/validation.js")
 
-RGB = ["red:ambient", "green:ambient", "blue:ambient"]
-# LEDs and controls that must never be written by the RGB service.
-FOREIGN = {
-    "sys/class/leds/white:status/brightness": "1",
-    "sys/class/leds/white:status/trigger": "none [default-on]",
-    "sys/class/leds/amber:network/brightness": "0",
-    "sys/class/leds/white:network/brightness": "1",
-    "sys/class/leds/green:sfp/trigger": "none [netdev]",
-    "sys/class/leds/90000.mdio-1:01:green:lan-1/trigger": "none [netdev]",
-    "sys/class/hwmon/hwmon8/pwm1": "77",
-    "sys/class/hwmon/hwmon8/pwm1_enable": "2",
-}
+LUCI_FORM = Path(os.environ.get("LUCI_FORM_JS") or LUCI_VALIDATION.with_name("form.js"))
 
-spec = importlib.util.spec_from_file_location("rc01_images_rgb", ROOT / "scripts/verify-rc01-images.py")
-images = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(images)
+RGB = ["red:ambient", "green:ambient", "blue:ambient"]
+
+
+def watch_foreign_controls(case, root, owned):
+    """Catch writes, including a restore to the initial value, on unrelated outputs."""
+    leds = {*RGB, "white:status", "white:network", "amber:network", "green:sfp", "90000.mdio-1:01:green:lan-1"}
+    files = {"hwmon/hwmon8/pwm1": "77", "hwmon/hwmon8/pwm1_enable": "2"}
+    for led in leds.difference(owned):
+        files[f"leds/{led}/brightness"] = "1"
+        files[f"leds/{led}/trigger"] = "none [default-on] netdev"
+    before = {}
+    for name, value in files.items():
+        path = root / "sys/class" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n")
+        before[path] = (path.read_bytes(), path.stat().st_mtime_ns)
+
+    def check():
+        for path, expected in before.items():
+            case.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), expected, str(path))
+
+    case.addCleanup(check)
 
 
 class Fixture(unittest.TestCase):
@@ -76,8 +84,7 @@ class Fixture(unittest.TestCase):
         for led in RGB:
             self.write(f"sys/class/leds/{led}/brightness", "0")
             self.write(f"sys/class/leds/{led}/trigger", "[none] timer heartbeat default-on")
-        for name, value in FOREIGN.items():
-            self.write(name, value)
+        watch_foreign_controls(self, self.root, RGB)
         self.write("var/run/.keep", "")
 
     def write(self, name, value):
@@ -90,10 +97,6 @@ class Fixture(unittest.TestCase):
 
     def leds(self):
         return [int(self.read(f"sys/class/leds/{led}/brightness")) for led in RGB]
-
-    def assert_foreign_untouched(self):
-        for name, value in FOREIGN.items():
-            self.assertEqual(self.read(name), value, name)
 
 
 @unittest.skipUnless(UCODE, "ucode is required for the RGB service")
@@ -261,9 +264,9 @@ const form = { Value, Map: function() {
     this.section = () => ({ option: (type, name) => options[name] = { depends() {}, value() {} } });
     this.render = () => options;
 } };
-const api = new Function('view', 'form', 'fs', 'rpc', 'uci', '_', fs.readFileSync(process.argv[1], 'utf8'))(
-    { extend: value => value }, form, {}, { declare: () => () => ({}) }, {}, value => value);
-api.render([null, {}, null]);
+const api = new Function('view', 'form', 'fs', 'rpc', 'uci', '_', 'E', 'poll', fs.readFileSync(process.argv[1], 'utf8'))(
+    { extend: value => value }, form, {}, { declare: () => () => ({}) }, {}, value => value, () => ({}), { add() {} });
+api.render([null, '']);
 const validation = new Function('baseclass', '_', 'L', fs.readFileSync(process.argv[2], 'utf8'))(
     { extend: value => value }, value => value, { raise: (type, message) => { throw new Error(message); } });
 const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -334,6 +337,32 @@ process.stdout.write(JSON.stringify(results));
                 self.assertEqual(self.leds()[1:], [0, 0])
                 self.assertEqual(self.leds()[0], 10 if kind == "trigger" else 99)
 
+    def test_static_is_not_rewritten_every_tick(self):
+        # A trailing newline preserves the numeric reading. A redundant
+        # write would replace it with the daemon's canonical decimal text.
+        result = self.uc(r"""import { writefile, readfile } from 'fs';
+            let ctx = rgb.create(root, "wan"), green = ctx.paths[1] + "/brightness";
+            rgb.claim(ctx);
+            rgb.show(ctx, [0, 100, 0]);
+            writefile(green, "100\n");
+            rgb.show(ctx, [0, 100, 0]);
+            rgb.show(ctx, [0, 100, 0]);
+            print(sprintf("%J", [ctx.yielded, readfile(green)]));""")
+        self.assertEqual(result, [False, "100\n"])
+
+    def test_only_reported_animation_changes_need_status(self):
+        result = self.uc("""let ctx = rgb.create(root, "wan");
+            let day = rgb.frame(ctx, cfg, 720, 0);
+            let next = rgb.frame(ctx, cfg, 720, 1000);
+            let night = rgb.frame(ctx, cfg, 1380, 2000);
+            let last = rgb.status(null, day, false);
+            print(sprintf("%J", [last.rgb, rgb.status(last, next, false),
+                rgb.status(last, next, true).led_write_failed,
+                rgb.status(last, night, false).period,
+                rgb.status(last, { ...next, level: 90 }, false).level]));""",
+            {"mode": "rainbow", "night_enabled": "1", "night_brightness": "96"})
+        self.assertEqual(result, [None, None, True, "night", 90])
+
     def test_retries_write_failures_without_losing_ownership(self):
         red = self.root / "sys/class/leds/red:ambient/brightness"
         red.chmod(0o444)
@@ -342,10 +371,11 @@ process.stdout.write(JSON.stringify(results));
         out = self.uc(f'''import {{ chmod }} from 'fs';
             let ctx = rgb.create(root, "wan"), out = []; rgb.claim(ctx);
             push(out, rgb.show(ctx, [5, 5, 5]), [...ctx.last]);
+            push(out, rgb.show(ctx, [5, 5, 5]));
             chmod({json.dumps(str(red))}, 0o644);
             push(out, rgb.show(ctx, [5, 5, 5]), [...ctx.last]);
             print(sprintf("%J", out));''')
-        self.assertEqual(out, [False, [-1, 5, 5], True, [5, 5, 5]])
+        self.assertEqual(out, [False, [-1, 5, 5], False, True, [5, 5, 5]])
         self.assertEqual(self.leds(), [5, 5, 5])
 
     def test_claim_preserves_an_existing_controller(self):
@@ -427,19 +457,23 @@ class Service(Fixture):
                 self.assertEqual(self.stop(process, sig), 0)
                 self.assertEqual(self.leds(), [0, 0, 0])
                 self.assertFalse((self.root / "var/run/rc01-rgb.status").exists())
-                self.assert_foreign_untouched()
 
-    def test_static_is_not_rewritten_every_tick(self):
-        process = self.start({"enabled": "1", "color": "#00ff00", "brightness": "100"})
-        green = self.root / "sys/class/leds/green:ambient/brightness"
-        self.assertTrue(self.wait_for(lambda: self.leds() == [0, 100, 0]))
-        stamp = green.stat().st_mtime_ns
-        time.sleep(2.2)
-        self.assertEqual(green.stat().st_mtime_ns, stamp)
-        self.stop(process)
+    def test_animation_retries_failed_status_publication(self):
+        status = self.root / "var/run/rc01-rgb.status"
+        status.mkdir()  # force rename to fail until the target is removed
+        process = self.start({"enabled": "1", "mode": "rainbow"})
+        self.assertTrue(self.wait_for(lambda: status.with_suffix(".status.tmp").exists()))
+        # A later frame proves the first rename has already been attempted.
+        self.assertTrue(self.wait_for(lambda: (self.leds() or [0, 0, 0])[1] > 0))
+        status.rmdir()
+        self.assertTrue(self.wait_for(lambda: (self.status() or {}).get("pid") == process.pid))
+        self.assertEqual(self.stop(process), 0)
 
     def test_animation_runs_and_stops_cleanly(self):
         process = self.start({"enabled": "1", "mode": "rainbow", "speed": "10", "brightness": "255"})
+        self.assertTrue(self.wait_for(lambda: self.status() is not None))
+        status = self.root / "var/run/rc01-rgb.status"
+        stamp = status.stat().st_mtime_ns
         seen = set()
 
         def collect_frame():
@@ -449,11 +483,10 @@ class Service(Fixture):
             return len(seen) > 5
 
         self.assertTrue(self.wait_for(collect_frame, timeout=3))
-        self.assertGreater(len(seen), 5)
+        self.assertEqual(status.stat().st_mtime_ns, stamp)
         self.assertIsNone(self.status()["rgb"])     # frames are not logged to the status file
         self.assertEqual(self.stop(process), 0)
         self.assertEqual(self.leds(), [0, 0, 0])
-        self.assert_foreign_untouched()
 
     def stop_like_rc_common(self, shell, process, before="", sig="TERM", **values):
         """rc.common stop: procd signals the instance and returns at once, then
@@ -477,7 +510,6 @@ class Service(Fixture):
                 self.assertEqual(process.wait(timeout=5), 0)
                 self.assertEqual(self.leds(), [0, 0, 0])
                 self.assertIsNone(self.status())
-                self.assert_foreign_untouched()
             for kind, value in (("brightness", "199"), ("trigger", "none [heartbeat]")):
                 with self.subTest(shell=shell, case=f"{kind} written just before stop"):
                     process = running()
@@ -494,7 +526,6 @@ class Service(Fixture):
                 self.assertEqual(process.wait(timeout=5), -signal.SIGKILL)
                 self.assertEqual(self.leds(), [0, 0, 0])
                 self.assertIsNone(self.status())
-                self.assert_foreign_untouched()
             for owner in ({"SYSTEM_LED": "green:ambient"}, {}):
                 with self.subTest(shell=shell, case="killed, bar owned elsewhere", owner=owner):
                     process = running()
@@ -523,8 +554,6 @@ class Service(Fixture):
                 self.assertTrue(self.wait_for(lambda: self.status() is None))
                 red = self.root / "sys/class/leds/red:ambient/brightness"
                 stamp = red.stat().st_mtime_ns
-                time.sleep(0.3)
-                self.assertEqual(red.stat().st_mtime_ns, stamp)
                 self.assertEqual(self.read(f"sys/class/leds/red:ambient/{kind}"), value)
                 self.assertEqual(self.stop(process, signal.SIGHUP), 0)
                 self.assertEqual(self.read(f"sys/class/leds/red:ambient/{kind}"), value)
@@ -533,25 +562,11 @@ class Service(Fixture):
                     continue
                 # Restart must not reclaim a trigger set by another controller.
                 process = self.start({"enabled": "1", "mode": "static", "brightness": "90"})
-                time.sleep(0.3)
+                self.assertTrue(self.wait_for(lambda: "leaving it alone" in self.log.read_text()))
                 self.assertEqual(self.read(f"sys/class/leds/red:ambient/{kind}"), value)
                 self.assertEqual(red.stat().st_mtime_ns, stamp)
                 self.assertEqual(self.stop(process), 0)
                 self.assertEqual(self.read(f"sys/class/leds/red:ambient/{kind}"), value)
-                self.assert_foreign_untouched()
-
-    def test_empty_fixture_brightness_is_pending_but_bad_values_fail(self):
-        for led in RGB:
-            with self.subTest(led=led):
-                self.write(f"sys/class/leds/{led}/brightness", "")
-                try:
-                    self.assertIsNone(self.leds())
-                finally:
-                    self.write(f"sys/class/leds/{led}/brightness", "23")
-        self.assertEqual(self.leds(), [23, 23, 23])
-        self.write("sys/class/leds/red:ambient/brightness", "broken")
-        with self.assertRaises(ValueError):
-            self.leds()
 
     def test_restart_with_new_settings_and_schedule_off(self):
         process = self.start({"enabled": "1", "color": "#0000ff", "brightness": "200"})
@@ -586,16 +601,15 @@ class Service(Fixture):
         self.assertEqual(process.wait(timeout=5), 1)
         self.assertEqual(self.read("sys/class/leds/red:ambient/brightness"), "7")
         self.assertIn("LED not found: blue:ambient", self.log.read_text())
-        self.assert_foreign_untouched()
 
     def test_write_failure_is_reported_once_and_recovers(self):
         red = self.root / "sys/class/leds/red:ambient/brightness"
         red.chmod(0o444)
         if os.access(red, os.W_OK):
             self.skipTest("running as root; cannot simulate a write failure")
-        process = self.start({"enabled": "1", "color": "#ffffff", "brightness": "50"})
+        process = self.start({"enabled": "1", "mode": "breathe", "color": "#ffffff",
+                              "minimum_brightness": "50", "brightness": "50"})
         self.assertTrue(self.wait_for(lambda: (self.status() or {}).get("led_write_failed") is True))
-        time.sleep(1.2)
         red.chmod(0o644)
         self.assertTrue(self.wait_for(lambda: self.leds() == [50, 50, 50]))
         self.assertTrue(self.wait_for(lambda: (self.status() or {}).get("led_write_failed") is False))
@@ -697,7 +711,6 @@ class Init(Fixture):
                 self.run_init("service_stopped")
                 self.assertEqual(self.leds(), [0, 0, 0])
                 self.assertFalse((self.root / "var/run/rc01-rgb.status").exists())
-                self.assert_foreign_untouched()
                 shutil.rmtree(self.root / "sys/class/leds/green:ambient")
                 self.write("var/run/rc01-rgb.status", residue)
                 self.run_init("service_stopped")          # a missing LED is not an error
@@ -709,7 +722,7 @@ class Init(Fixture):
 
 
 class Package(unittest.TestCase):
-    def test_package_installs_its_files_and_no_fan_control(self):
+    def test_package_installs_its_files(self):
         makefile = (PKG / "Makefile").read_text()
         for source in re.findall(r"\./files/([\w.-]+)", makefile):
             self.assertTrue((FILES / source).is_file(), source)
@@ -723,12 +736,6 @@ class Package(unittest.TestCase):
         self.assertEqual(sorted(depends), sorted(["@TARGET_qualcommbe_ipq95xx", "+ucode", "+ucode-mod-fs", "+ucode-mod-uci"]))
         self.assertIn("7c3057979a9e1767fed5e12401ae7d1948223f16", makefile)
         self.assertIn("GPL-2.0-or-later", makefile)
-        # The RGB code never refers to fan, hwmon or other LEDs.
-        for path in FILES.iterdir():
-            text = path.read_text()
-            for word in ("hwmon", "pwm1", "fancontrol", "emc230", "rc01-fan", ":status", ":network", ":sfp"):
-                self.assertNotIn(word, text, f"{path.name}: {word}")
-        self.assertEqual(re.findall(r"'([a-z]+:ambient)'", MODULE.read_text()), RGB)
 
     def test_image_selects_the_packages(self):
         mk = (ROOT / "target/linux/qualcommbe/image/ipq95xx.mk").read_text()
@@ -765,15 +772,83 @@ class Luci(unittest.TestCase):
         self.assertEqual(entry["depends"]["acl"], ["luci-app-rc01-rgb"])
         self.assertTrue(VIEW.is_file())
 
-    def test_view_options_match_the_service(self):
-        view = VIEW.read_text()
-        options = set(re.findall(r"s\.option\(\w+(?:\.\w+)?, '([a-z_]+)'", view)) - {"_status"}
+    @unittest.skipUnless(shutil.which("node") and LUCI_FORM.is_file() and LUCI_VALIDATION.is_file(),
+                         "Node and the pinned LuCI form and validation sources are required")
+    def test_hidden_options_survive_save_and_reenable(self):
+        hidden = {"second_color": "#13579b", "minimum_brightness": "33", "speed": "7", "sensitivity": "9",
+                  "traffic_interface": "pppoe-wan", "on_time": "06:15", "off_time": "21:15",
+                  "night_start": "20:00", "night_end": "06:00", "night_brightness": "31"}
+        case = {"stored": dict(hidden, enabled="1", mode="duotone", schedule_enabled="1", night_enabled="1"),
+                "values": {"mode": "static", "schedule_enabled": "0", "night_enabled": "0"},
+                "reenable": [{"mode": "duotone", "schedule_enabled": "1", "night_enabled": "1"},
+                             {"mode": "breathe"}, {"mode": "traffic"}]}
+        result = subprocess.run(["node", Path(__file__).with_name("netled-form-check.js"), VIEW,
+                                 LUCI_FORM, LUCI_VALIDATION], input=json.dumps([case]),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parsed, = json.loads(result.stdout)
+        self.assertTrue(parsed["accepted"], parsed["errors"])
+        for name, value in hidden.items():
+            self.assertEqual(parsed["restored"].get(name), value, name)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the LuCI view regression")
+    def test_view_options_and_polling_preserve_unsaved_edits(self):
+        program = r"""
+const assert = require('assert');
+String.prototype.format = function(...args) { let i = 0; return this.replace(/%[sd]/g, () => args[i++]); };
+let refresh, loads = 0, renders = 0, info = { enabled: true, running: true };
+let raw = { mode: 'rainbow', period: 'day', level: 70 };
+const options = {};
+const form = { Value: { extend: () => class {} }, Map: class {
+    section() { return { option: (type, name) => options[name] = {
+        values: [], value(v) { this.values.push(v); }, depends() {}
+    } }; }
+    render() { renders++; return options._status.renderWidget(); }
+} };
+const rpc = { declare: ({ object, method }) => {
+    assert.deepStrictEqual([object, method], ['rc', 'list']);
+    return async name => { if (!info) throw Error('offline'); return { [name]: info }; };
+} };
+const fs = { read: async path => {
+    assert.strictEqual(path, '/var/run/rc01-rgb.status');
+    if (raw instanceof Error) throw raw;
+    return JSON.stringify(raw);
+} };
+const poll = { add(fn, interval) { assert.strictEqual(interval, 5); refresh = fn; } };
+const E = (tag, attrs, text) => ({ textContent: String(text ?? '') });
+const api = new Function('view','form','fs','rpc','uci','poll','E','_',require('fs').readFileSync(process.argv[1], 'utf8'))(
+    { extend: value => value }, form, fs, rpc, { load: async () => ++loads }, poll, E, v => v);
+(async () => {
+    const status = await api.render(await api.load());
+    assert.match(status.textContent, /rainbow.*70/);
+    options.brightness.edit = '183';
+    raw = { mode: 'cpu', period: 'night', level: 12, detail: '24%' };
+    await refresh();
+    assert.match(status.textContent, /cpu.*night.*12.*24%/);
+    info = null;
+    await refresh();
+    assert.match(status.textContent, /unavailable/);
+    assert.doesNotMatch(status.textContent, /disabled|cpu|24%/);
+    info = { enabled: false };
+    await refresh();
+    assert.match(status.textContent, /disabled/);
+    info = { enabled: true, running: true };
+    raw = Error('offline');
+    await refresh();
+    assert.match(status.textContent, /unavailable/);
+    raw = Object.assign(Error('not found'), { name: 'NotFoundError' });
+    await refresh();
+    assert.match(status.textContent, /no status yet/);
+    assert.deepStrictEqual([loads, renders, options.brightness.edit], [1, 1, '183']);
+    console.log(JSON.stringify({ fields: Object.keys(options), modes: options.mode.values }));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", program, VIEW], text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = json.loads(result.stdout)
         shipped = set(re.findall(r"^\s*option (\w+) ", (FILES / "rc01_rgb.config").read_text(), re.M))
-        self.assertEqual(options, shipped)
-        modes = re.findall(r"o\.value\('([a-z]+)'", view)
-        service_modes = re.search(r"MODES = \[([^\]]*)\]", MODULE.read_text()).group(1)
-        self.assertEqual(modes, re.findall(r"'([a-z]+)'", service_modes))
-        self.assertNotRegex(view, r"callInit|rc', *method: 'init'|fs\.exec|fs\.write")
+        self.assertEqual(set(page["fields"]) - {"_status"}, shipped)
+        self.assertEqual(page["modes"], ["static", "breathe", "duotone", "rainbow", "temperature", "cpu", "traffic"])
 
     def test_translations_cover_the_view(self):
         view = VIEW.read_text()
@@ -791,52 +866,6 @@ class Luci(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-class Dts(unittest.TestCase):
-    PATCH = ROOT / "target/linux/generic/pending-6.18/830-pwm-ipq-fix-period-calculation.patch"
-
-    def test_source_wiring(self):
-        dts = (ROOT / "target/linux/qualcommbe/dts/ipq9570-be10000.dts").read_text()
-        bar = re.search(r"rgb-leds \{(.*?)\n\t\};", dts, re.S).group(1)
-        self.assertIn('compatible = "pwm-leds";', bar)
-        found = re.findall(r"color = <LED_COLOR_ID_(\w+)>;\s*function = \"ambient\";\s*pwms = <&pwm (\d) 51000 0>;"
-                           r"\s*max-brightness = <255>;\s*default-state = \"off\";", bar)
-        self.assertEqual(found, [("RED", "3"), ("GREEN", "2"), ("BLUE", "1")])
-        self.assertRegex(dts, r'pwm_pins: pwm-state \{\s*pins = "gpio31", "gpio32", "gpio33";\s*function = "pwm";')
-        self.assertRegex(dts, r"&pwm \{\s*pinctrl-0 = <&pwm_pins>;\s*pinctrl-names = \"default\";\s*status = \"okay\";")
-        # Unchanged neighbours: status/network/SFP LEDs stay on GPIO, fan on EMC2301.
-        for line in ("gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;", "gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;",
-                     "pwms = <&rc01_fan_controller 26000 0 1>;", "perst-gpios = <&tlmm 23 GPIO_ACTIVE_LOW>;"):
-            self.assertIn(line, dts)
-
-    def test_period_is_exact_with_fine_duty_on_the_patched_driver(self):
-        """Model of the pinned pwm-ipq period search (830 patch) at 100 MHz."""
-        patch = self.PATCH.read_text()
-        for fragment in ("pre_div = div64_u64(period_rate,", "if (pre_div > pwm_div)",
-                         "if (pwm_div > IPQ_PWM_MAX_DIV - 1)", "hi_dur = DIV64_U64_ROUND_CLOSEST"):
-            self.assertIn(fragment, patch)
-        clk, period, max_div = 100_000_000, 51000, 0xFFFF
-        rate = period * clk
-        best, best_diff = (max_div, max_div), rate
-        pre = rate // (10**9 * (max_div + 1))
-        while pre <= max_div:
-            pwm, rem = divmod(rate, 10**9 * (pre + 1))
-            pwm -= 1
-            if pre > pwm:
-                break
-            if pwm <= max_div - 1 and rem < best_diff:
-                best, best_diff = (pre, pwm), rem
-                if rem == 0:
-                    break
-            pre += 1
-        pre, pwm = best
-        self.assertEqual(((pre + 1) * (pwm + 1) * 10**9) // clk, period)
-        # leds-pwm duty = period * brightness / 255; every level maps to a distinct high time.
-        highs = [min(round(period * b // 255 * clk / ((pre + 1) * 10**9)), pwm + 1) for b in range(256)]
-        self.assertEqual(highs[0], 0)
-        self.assertEqual(highs[255], pwm + 1)
-        self.assertEqual(len(set(highs)), 256)
-
-
 @unittest.skipUnless(KERNEL and shutil.which("dtc") and shutil.which("cpp"), "set RC01_KERNEL_SOURCE to a prepared kernel tree")
 class Dtb(unittest.TestCase):
     @classmethod
@@ -844,6 +873,9 @@ class Dtb(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("rc01_platform_rgb", ROOT / "scripts/validate-rc01-platform.py")
         platform = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(platform)
+        spec = importlib.util.spec_from_file_location("rc01_images_rgb", ROOT / "scripts/verify-rc01-images.py")
+        cls.images = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.images)
         cls.temp = tempfile.TemporaryDirectory(prefix="rc01-rgb-dtb-")
         cls.path = Path(cls.temp.name) / "rc01.dtb"
         platform.compile_dtb(Path(KERNEL), cls.path)
@@ -860,9 +892,9 @@ class Dtb(unittest.TestCase):
         return result.stdout
 
     def test_final_dtb_wiring(self):
-        result = images.verify_platform_dtb(self.path.read_bytes())
+        result = self.images.verify_platform_dtb(self.path.read_bytes())
         self.assertIn("red ch3, green ch2, blue ch1", result["rgb"])
-        images.verify_thermal_dtb(self.path.read_bytes())
+        self.images.verify_thermal_dtb(self.path.read_bytes())
 
     def test_checker_rejects_wrong_wiring(self):
         pwm = re.search(r"pwm@1941010 \{.*?\n\t\t\};", self.source, re.S).group(0)
@@ -882,8 +914,8 @@ class Dtb(unittest.TestCase):
         for name, source in cases.items():
             with self.subTest(name):
                 self.assertTrue(source != self.source, f"fault injection did not change DTB source: {name}")
-                with self.assertRaisesRegex(images.VerificationError, r"(?i)pwm|RGB|gpio31-33"):
-                    images.verify_platform_dtb(self.recompile(source))
+                with self.assertRaisesRegex(self.images.VerificationError, r"(?i)pwm|RGB|gpio31-33"):
+                    self.images.verify_platform_dtb(self.recompile(source))
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@
 'require form';
 'require fs';
 'require rpc';
+'require poll';
 'require uci';
 
 const callServiceList = rpc.declare({
@@ -31,6 +32,7 @@ function validateTime(section_id, value) {
 }
 
 function dependsOnModes(option, modes) {
+	option.retain = true;
 	modes.forEach(function(mode) { option.depends('mode', mode); });
 }
 
@@ -57,7 +59,9 @@ const ColorValue = form.Value.extend({
 });
 
 function statusText(service, raw) {
-	const info = service['rc01-rgb'] || {};
+	const info = service?.['rc01-rgb'];
+	if (info?.enabled == null)
+		return _('RGB status is unavailable');
 	if (!info.enabled)
 		return _('Service disabled at boot');
 	if (!info.running)
@@ -86,13 +90,25 @@ function statusText(service, raw) {
 	return text;
 }
 
+async function readStatus() {
+	try {
+		const [ service, raw ] = await Promise.all([
+			callServiceList('rc01-rgb'),
+			fs.read('/var/run/rc01-rgb.status').catch(error => {
+				if (error.name === 'NotFoundError') return null;
+				throw error;
+			})
+		]);
+		return statusText(service, raw);
+	}
+	catch (error) {
+		return _('RGB status is unavailable');
+	}
+}
+
 return view.extend({
 	load: function() {
-		return Promise.all([
-			uci.load('rc01_rgb'),
-			L.resolveDefault(callServiceList('rc01-rgb'), {}),
-			L.resolveDefault(fs.read('/var/run/rc01-rgb.status'), null)
-		]);
+		return Promise.all([ uci.load('rc01_rgb'), readStatus() ]);
 	},
 
 	render: function(data) {
@@ -104,7 +120,12 @@ return view.extend({
 		s = m.section(form.NamedSection, 'main', 'rgb', _('Status'));
 		s.anonymous = true;
 		o = s.option(form.DummyValue, '_status', _('Service'));
-		o.cfgvalue = function() { return statusText(data[1], data[2]); };
+		const status = E('span');
+		status.textContent = data[1];
+		o.renderWidget = () => status;
+		poll.add(async () => {
+			status.textContent = await readStatus();
+		}, 5);
 
 		s = m.section(form.NamedSection, 'main', 'rgb', _('Light'));
 		s.anonymous = true;
@@ -132,25 +153,27 @@ return view.extend({
 		o.default = '#ff00aa';
 		o.rmempty = false;
 		o.validate = validateColor;
+		o.retain = true;
 		o.depends('mode', 'duotone');
 
 		o = s.option(form.Value, 'brightness', _('Brightness'), _('0 (off) to 255.'));
-	o.datatype = 'and(uinteger,range(0,255))';
+		o.datatype = 'and(uinteger,range(0,255))';
 		o.default = '96';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'minimum_brightness', _('Minimum brightness'), _('Lowest level of the breathe effect, 0-255.'));
-	o.datatype = 'and(uinteger,range(0,255))';
+		o.datatype = 'and(uinteger,range(0,255))';
 		o.default = '8';
+		o.retain = true;
 		o.depends('mode', 'breathe');
 
 		o = s.option(form.Value, 'speed', _('Effect speed'), _('1 (slow) to 10 (fast).'));
-	o.datatype = 'and(uinteger,range(1,10))';
+		o.datatype = 'and(uinteger,range(1,10))';
 		o.default = '5';
 		dependsOnModes(o, DYNAMIC);
 
 		o = s.option(form.Value, 'sensitivity', _('Sensitivity'), _('1 to 10; higher values change colour sooner.'));
-	o.datatype = 'and(uinteger,range(1,10))';
+		o.datatype = 'and(uinteger,range(1,10))';
 		o.default = '5';
 		dependsOnModes(o, TELEMETRY);
 
@@ -160,6 +183,7 @@ return view.extend({
 			return /^[A-Za-z0-9_.@-]{1,15}$/.test(value || '') ? true : _('Invalid interface name');
 		};
 		o.default = 'wan';
+		o.retain = true;
 		o.depends('mode', 'traffic');
 
 		s = m.section(form.NamedSection, 'main', 'rgb', _('Schedule'),
@@ -171,10 +195,12 @@ return view.extend({
 		o = s.option(form.Value, 'on_time', _('On at'));
 		o.default = '07:00';
 		o.validate = validateTime;
+		o.retain = true;
 		o.depends('schedule_enabled', '1');
 		o = s.option(form.Value, 'off_time', _('Off at'));
 		o.default = '23:30';
 		o.validate = validateTime;
+		o.retain = true;
 		o.depends('schedule_enabled', '1');
 
 		o = s.option(form.Flag, 'night_enabled', _('Night brightness'));
@@ -182,14 +208,17 @@ return view.extend({
 		o = s.option(form.Value, 'night_start', _('Night starts'));
 		o.default = '22:00';
 		o.validate = validateTime;
+		o.retain = true;
 		o.depends('night_enabled', '1');
 		o = s.option(form.Value, 'night_end', _('Night ends'));
 		o.default = '07:00';
 		o.validate = validateTime;
+		o.retain = true;
 		o.depends('night_enabled', '1');
 		o = s.option(form.Value, 'night_brightness', _('Night maximum brightness'), _('0 (off) to 255.'));
-	o.datatype = 'and(uinteger,range(0,255))';
+		o.datatype = 'and(uinteger,range(0,255))';
 		o.default = '24';
+		o.retain = true;
 		o.depends('night_enabled', '1');
 
 		return m.render();

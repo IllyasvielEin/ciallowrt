@@ -66,7 +66,7 @@ rc01_netled_ipv6_groups() {
 # Plain hexadecimal IPv6 with at most one "::". Embedded IPv4, zone ids,
 # unspecified, loopback, link-local and multicast addresses are refused.
 rc01_netled_valid_ipv6() {
-	local address="$1" head tail count first
+	local address="$1" head tail count first last
 	case "$address" in ''|*[!0-9A-Fa-f:]*|*:::*|*::*::*) return 1 ;; esac
 	[ "${#address}" -le 39 ] || return 1
 	case "$address" in
@@ -83,7 +83,11 @@ rc01_netled_valid_ipv6() {
 		[ "$RC01_NETLED_GROUPS" = 8 ] || return 1
 		;;
 	esac
-	case "$address" in ::|::1|::0001|::01|::001) return 1 ;; esac
+	# Omitted groups are zero, including the last one in a trailing "::".
+	case "${address%:*}" in
+	*[!0:]*) ;;
+	*) last="${address##*:}"; [ "$((0x${last:-0}))" -gt 1 ] || return 1 ;;
+	esac
 	first="${address%%:*}"
 	[ "${#first}" = 4 ] || return 0
 	case "$first" in [fF][fF]??|[fF][eE][89aAbB]?) return 1 ;; esac
@@ -273,7 +277,7 @@ rc01_netled_route() {
 # first reply ends the round, so at most one probe per target runs, one at a
 # time, each within timeout+2 seconds.
 rc01_netled_probe() {
-	local family="$1" targets="$2" iface="$3" dev= target saw_fail=0 saw_error=0 reason=
+	local family="$1" targets="$2" iface="$3" dev= target outcome reason=
 	RC01_NETLED_DEV= RC01_NETLED_TARGET= RC01_NETLED_REASON=
 	if [ "$iface" != auto ]; then
 		rc01_netled_egress "$iface"
@@ -281,36 +285,37 @@ rc01_netled_probe() {
 		ok) dev="$RC01_NETLED_EGRESS_DEV" ;;
 		*) RC01_NETLED_OUTCOME="$RC01_NETLED_EGRESS"; return ;;
 		esac
-		RC01_NETLED_DEV="$dev"
 	fi
+	RC01_NETLED_OUTCOME=
 	for target in $targets; do
-		RC01_NETLED_TARGET="$target"
 		rc01_netled_route "$family" "$target" "$dev"
-		case "$RC01_NETLED_ROUTE" in
-		error) saw_error=1; reason="$RC01_NETLED_REASON"; continue ;;
-		nopath) [ -n "$reason" ] || reason="$RC01_NETLED_REASON"; continue ;;
-		esac
-		RC01_NETLED_DEV="$RC01_NETLED_ROUTE_DEV"
-		if [ -n "$dev" ]; then
-			rc01_netled_bounded $((RC01_NETLED_TIMEOUT + 2)) /dev/null \
-				ping "-$family" -q -c 1 -W "$RC01_NETLED_TIMEOUT" -I "$dev" "$target"
-		else
-			rc01_netled_bounded $((RC01_NETLED_TIMEOUT + 2)) /dev/null \
-				ping "-$family" -q -c 1 -W "$RC01_NETLED_TIMEOUT" "$target"
+		outcome="$RC01_NETLED_ROUTE"
+		if [ "$outcome" = ok ]; then
+			if [ -n "$dev" ]; then
+				rc01_netled_bounded $((RC01_NETLED_TIMEOUT + 2)) /dev/null \
+					ping "-$family" -q -c 1 -W "$RC01_NETLED_TIMEOUT" -I "$dev" "$target"
+			else
+				rc01_netled_bounded $((RC01_NETLED_TIMEOUT + 2)) /dev/null \
+					ping "-$family" -q -c 1 -W "$RC01_NETLED_TIMEOUT" "$target"
+			fi
+			case "$?" in
+			0) RC01_NETLED_REASON=reply ;;
+			1) outcome=fail RC01_NETLED_REASON=no-reply ;;
+			*) outcome=error RC01_NETLED_REASON=probe-failed ;;
+			esac
 		fi
-		case "$?" in
-		0) RC01_NETLED_OUTCOME=ok RC01_NETLED_REASON=reply; return ;;
-		1) saw_fail=1; reason=no-reply ;;
-		*) saw_error=1; reason=probe-failed ;;
+		# Keep the first diagnostic at the highest priority reached.
+		case "$RC01_NETLED_OUTCOME:$outcome" in
+		:*|*:ok|error:fail|nopath:fail|nopath:error)
+			RC01_NETLED_OUTCOME="$outcome"
+			RC01_NETLED_TARGET="$target"
+			RC01_NETLED_DEV="${RC01_NETLED_ROUTE_DEV:-$dev}"
+			reason="$RC01_NETLED_REASON"
+			;;
 		esac
+		[ "$outcome" = ok ] && break
 	done
-	if [ "$saw_fail" = 1 ]; then
-		RC01_NETLED_OUTCOME=fail RC01_NETLED_REASON=no-reply
-	elif [ "$saw_error" = 1 ]; then
-		RC01_NETLED_OUTCOME=error RC01_NETLED_REASON="$reason"
-	else
-		RC01_NETLED_OUTCOME=nopath RC01_NETLED_REASON="$reason"
-	fi
+	RC01_NETLED_REASON="$reason"
 }
 
 # Per-family state, copied in and out of the working variables.
@@ -364,7 +369,7 @@ rc01_netled_update() {
 		[ "$BADN" -ge "$RC01_NETLED_FAIL" ] && ST="$bad"
 		;;
 	*)
-		OKN=0 ERRN=$((ERRN + 1))
+		OKN=0 BADN=0 ERRN=$((ERRN + 1))
 		if [ "$ERRN" -ge "$RC01_NETLED_FAIL" ]; then
 			[ "$ST" = unknown ] || ST=stale
 		fi
@@ -527,33 +532,46 @@ rc01_netled_leds_restore() {
 # --- state file -----------------------------------------------------------
 
 rc01_netled_json_list() {
-	local item out=
-	for item in $1; do out="$out,\"$item\""; done
-	printf '[%s]' "${out#,}"
+	local item sep=
+	printf '['
+	for item in $1; do
+		printf '%s"%s"' "$sep" "$item"
+		sep=,
+	done
+	printf ']'
 }
 
 rc01_netled_json_str() {
-	[ -n "$1" ] && printf '"%s"' "$1" || printf null
+	if [ -n "$1" ]; then printf '"%s"' "$1"; else printf null; fi
 }
 
 rc01_netled_json_family() {
-	local enabled="$1" iface="$2" targets="$3"
+	local enabled=false iface="$2" targets="$3"
+	[ "$1" = 1 ] && enabled=true
 	shift 3
-	printf '{"enabled":%s,"interface":"%s","targets":%s,' \
-		"$([ "$enabled" = 1 ] && echo true || echo false)" "$iface" "$(rc01_netled_json_list "$targets")"
-	printf '"state":"%s","last":%s,"reason":%s,"device":%s,"target":%s,' \
-		"$1" "$(rc01_netled_json_str "$2")" "$(rc01_netled_json_str "$3")" \
-		"$(rc01_netled_json_str "$4")" "$(rc01_netled_json_str "$5")"
-	printf '"ok_streak":%s,"bad_streak":%s,"error_streak":%s,"last_result_at":%s}' \
+	printf '{"enabled":%s,"interface":"%s","targets":' "$enabled" "$iface"
+	rc01_netled_json_list "$targets"
+	printf ',"state":"%s","last":' "$1"
+	rc01_netled_json_str "$2"
+	printf ',"reason":'
+	rc01_netled_json_str "$3"
+	printf ',"device":'
+	rc01_netled_json_str "$4"
+	printf ',"target":'
+	rc01_netled_json_str "$5"
+	printf ',"ok_streak":%s,"bad_streak":%s,"error_streak":%s,"last_result_at":%s}' \
 		"$6" "$7" "$8" "${9:-null}"
 }
 
 rc01_netled_json_led() {
-	local status="$2"
+	local status="$2" shown=
 	[ "$2" = owned ] && [ "$4" = 1 ] && status=write-failed
-	printf '{"name":%s,"control":"%s","shown":%s}' \
-		"$(rc01_netled_json_str "$1")" "$status" \
-		"$([ "$2" = owned ] && [ "$3" != retry ] && rc01_netled_json_str "$3" || echo null)"
+	[ "$2" = owned ] && [ "$3" != retry ] && shown="$3"
+	printf '{"name":'
+	rc01_netled_json_str "$1"
+	printf ',"control":"%s","shown":' "$status"
+	rc01_netled_json_str "$shown"
+	printf '}'
 }
 
 rc01_netled_state_write() {

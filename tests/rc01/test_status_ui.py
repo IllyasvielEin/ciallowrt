@@ -2,15 +2,46 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 
+from test_status import StatusFixture
+
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "package/emortal/luci-app-rc01"
 UCODE = os.environ.get("UCODE") or shutil.which("ucode")
 NODE = shutil.which("node")
+
+
+class Translations(StatusFixture):
+    def translated(self):
+        po = (APP / "po/zh_Hans/rc01.po").read_text()
+        entries = re.findall(r'^msgid "((?:[^"\\]|\\.)*)"\nmsgstr "((?:[^"\\]|\\.)*)"$', po, re.M)
+        ids = [i for i, _ in entries]
+        self.assertEqual(len(ids), len(set(ids)), "duplicate msgid")
+        self.assertEqual(len(ids), len(re.findall(r"^msgid ", po, re.M)), "unparsed entry")
+        return {i.replace('\\"', '"') for i, value in entries if value.strip()}
+
+    def test_every_page_string_has_one_translation(self):
+        strings = set()
+        for view in (APP / "htdocs/luci-static/resources/view/rc01/netled.js",
+                     APP / "htdocs/luci-static/resources/view/status/rc01.js"):
+            strings |= set(re.findall(r"_\('((?:[^'\\]|\\.)*)'\)", view.read_text()))
+        menu = json.loads((APP / "root/usr/share/luci/menu.d/luci-app-rc01.json").read_text())
+        strings |= {entry["title"] for entry in menu.values()}
+        self.assertEqual(sorted(strings - self.translated()), [])
+
+    @unittest.skipUnless(UCODE, "ucode is required for the real status collector")
+    def test_preflight_messages_have_one_translation(self):
+        translated = self.translated()
+        for target in ("hardware", "nikki"):
+            checks = self.run_status(target)["result"]["checks"]
+            self.assertTrue(checks, target)
+            for check in checks:
+                self.assertIn(check["message"], translated, (target, check["code"]))
 
 
 class StatusInterfaces(unittest.TestCase):

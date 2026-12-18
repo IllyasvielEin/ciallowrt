@@ -18,6 +18,8 @@ import tempfile
 import time
 import unittest
 
+from test_rgb import watch_foreign_controls
+
 ROOT = Path(__file__).resolve().parents[2]
 FILES = ROOT / "package/emortal/rc01-platform/files"
 DAEMON = FILES / "rc01-netled"
@@ -167,6 +169,7 @@ class Fixture(unittest.TestCase):
         (self.work / "proc").mkdir()
         self.uptime(1000)
         (self.work / "available").write_text("none timer default-on heartbeat netdev\n")
+        watch_foreign_controls(self, self.work, {"white:network", "amber:network"})
         self.leds = {c: self.work / f"sys/class/leds/{c}:network" for c in ("white", "amber")}
         for led in self.leds.values():
             led.mkdir(parents=True)
@@ -268,7 +271,7 @@ class Validation(Fixture):
             with self.subTest(v4=v4):
                 self.assertEqual(self.check(*self.args(ipv4_target=[v4])).returncode, 0)
         for v6 in ("2001:db8::1", "2001:DB8:0:0:0:0:0:1", "2001:db8::", "2400:3200::1", "64:ff9b::1", "fc00::1",
-                   "2001:db8:1:2:3:4:5:6", "1::"):
+                   "2001:db8:1:2:3:4:5:6", "1::", "::2", "0:0:0:0:0:0:1:0"):
             with self.subTest(v6=v6):
                 result = self.check(*self.args(ipv4="0", ipv6="1", ipv6_target=[v6]))
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -292,7 +295,8 @@ class Validation(Fixture):
         for case in bad:
             with self.subTest(case=case):
                 self.assertNotEqual(self.check(*self.args(**case)).returncode, 0)
-        for v6 in (":::", "1::2::3", "::", "::1", "fe80::1", "FE80::1", "febf::1", "ff02::1", "2001:db8::1%eth0",
+        for v6 in ("::0", "0::", "0:0:0:0:0:0:0:0", "0::1", "::0:0001", "0:0:0:0:0:0:0:1",
+                   ":::", "1::2::3", "::", "::1", "fe80::1", "FE80::1", "febf::1", "ff02::1", "2001:db8::1%eth0",
                    "::ffff:192.0.2.1", "12345::1", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7", ":1::2", "1::2:",
                    "1:2:3:4:5:6:7::8", "g::1", injected):
             with self.subTest(v6=v6):
@@ -436,6 +440,24 @@ class Probing(Fixture):
         self.rounds()
         self.assertEqual([c for c in self.lines("calls") if c.startswith("ping")], ["ping -4 -q -c 1 -W 1 203.0.113.1"])
 
+    def test_diagnostics_follow_the_highest_priority_target(self):
+        first, second, missing = "203.0.113.1", "198.51.100.1", "192.0.2.9"
+        self.route(first)
+        self.route(second, V4_ROUTE.replace(first, second).replace("br-lan", "eth1"))
+        self.ping(first, "fail")
+        self.ping(second, "crash")
+        for targets, expected in [
+            ([first, second, missing], ("fail", "no-reply", first, "br-lan")),
+            ([missing, second, first], ("fail", "no-reply", first, "br-lan")),
+            ([second, missing], ("error", "probe-failed", second, "eth1")),
+            ([missing, second], ("error", "probe-failed", second, "eth1")),
+            ([missing], ("nopath", "no-route", missing, None)),
+        ]:
+            with self.subTest(targets=targets):
+                self.rounds(args=self.args(ipv4_target=targets))
+                f = self.state()["families"]["ipv4"]
+                self.assertEqual((f["last"], f["reason"], f["target"], f["device"]), expected)
+
     def test_failure_confirmation_and_recovery(self):
         self.route("203.0.113.1")
         self.ping("203.0.113.1", "ok")
@@ -474,7 +496,7 @@ echo "$F4_ST" >> "$WORK/trace"
         # Stale shows amber blinking, never the old success.
         self.assertIn("amber:network timer", self.lines("writes")[4:])
 
-    def test_errors_from_unknown_stay_unknown_and_errors_do_not_reset_failures(self):
+    def test_errors_from_unknown_stay_unknown_and_interrupt_failures(self):
         self.route("203.0.113.1")
         args = self.args(ipv4_target=["203.0.113.1"], fail_count="2")
         self.run_shell('''
@@ -486,7 +508,20 @@ echo crash > "$WORK/ping/203.0.113.1"; rc01_netled_round
 echo fail > "$WORK/ping/203.0.113.1"; rc01_netled_round
 echo "$F4_ST $F4_BADN" >> "$WORK/trace"
 ''', args)
-        self.assertEqual(self.lines("trace"), ["unknown 3", "down 2"])
+        self.assertEqual(self.lines("trace"), ["unknown 3", "unknown 1"])
+
+    def test_confirmation_streaks_are_consecutive(self):
+        self.run_shell("""
+for outcome in ok fail error fail nopath ok error ok ok error error unavail fail unavail; do
+    rc01_netled_update 4 "$outcome"
+    echo "$F4_ST $F4_OKN $F4_BADN $F4_ERRN" >> "$WORK/trace"
+done
+""")
+        self.assertEqual(self.lines("trace"), [
+            "up 1 0 0", "up 0 1 0", "up 0 0 1", "up 0 1 0", "no-path 0 2 0",
+            "no-path 1 0 0", "no-path 0 0 1", "no-path 1 0 0", "up 2 0 0",
+            "up 0 0 1", "stale 0 0 2", "stale 0 1 0", "down 0 2 0", "egress-unavailable 0 3 0",
+        ])
 
     def test_missing_tools_and_route_errors_are_errors_not_failures(self):
         for setup, reason in [(lambda: (self.bin / "ping").unlink(), "probe-failed"),
@@ -660,7 +695,7 @@ class Lifecycle(Fixture):
         env = {**self.env, "RC01_NETLED_SLEEP": sleep}
         script = f'. "{DAEMON}"\n{FAKE_KERNEL}\nrc01_netled_main run "$@"'
         return subprocess.Popen(self.command() + ["-c", script, "rc01-netled", *args], env=env,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def wait_for(self, condition, timeout=10):
         deadline = time.monotonic() + timeout
@@ -900,11 +935,6 @@ class Package(unittest.TestCase):
         dts = (ROOT / "target/linux/qualcommbe/dts/ipq9570-be10000.dts").read_text()
         for color, gpio in (("WHITE", 42), ("AMBER", 43)):
             self.assertRegex(dts, rf'function = "network";\s*color = <LED_COLOR_ID_{color}>;\s*gpios = <&tlmm {gpio} ')
-        for other in ("sfp", "status", "lan", "rgb", "red", "green", "blue"):
-            self.assertNotIn(other, re.sub(r"#.*", "", DAEMON.read_text()).lower().replace("status", "")
-                             if other == "status" else re.sub(r"#.*", "", DAEMON.read_text()).lower())
-        leds = (ROOT / "target/linux/qualcommbe/ipq95xx/base-files/etc/board.d/01_leds").read_text()
-        self.assertNotIn("network", leds, "no board LED policy competes for the network LEDs")
 
     def test_shell_syntax(self):
         for shell in SHELLS or ["sh"]:
