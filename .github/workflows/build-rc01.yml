@@ -340,6 +340,7 @@ jobs:
             ${{ env.TARGET_DIR }}/*xiaomi_be10000-squashfs-*
             ${{ env.TARGET_DIR }}/rc01*
             ${{ env.TARGET_DIR }}/*.manifest
+            ${{ env.TARGET_DIR }}/*.bom.cdx.json
             ${{ env.TARGET_DIR }}/config.buildinfo
             ${{ env.TARGET_DIR }}/feeds.buildinfo
             ${{ env.TARGET_DIR }}/version.buildinfo

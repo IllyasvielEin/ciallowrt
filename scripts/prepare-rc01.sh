@@ -33,7 +33,7 @@ nikki:config/rc01/patches/packages/130-nikki-block-direct-proxy.patch
 daeuniverse:config/rc01/patches/honk/100-rc01-honk-source.patch'
 
 # Check all feed HEADs in both stages, including before setup-go reads its input.
-while read -r kind feed source; do
+while read -r kind feed source || [ -n "${kind-}${feed-}${source-}" ]; do
 	[ "$kind" = src-git ] && printf '%s\n' "$source" | grep -Eq '\^[0-9a-f]{40}$' &&
 		[ "$(git -C "feeds/$feed" rev-parse HEAD)" = "${source##*^}" ] || {
 		echo "Feed $feed is not at its pinned commit" >&2; exit 1

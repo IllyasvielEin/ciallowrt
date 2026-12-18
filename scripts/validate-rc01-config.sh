@@ -49,7 +49,13 @@ done
 # Keep the complete image intact unless a custom defconfig opts out.
 for symbol in CONFIG_PACKAGE_rc01-netled CONFIG_PACKAGE_luci-app-rc01-netled CONFIG_PACKAGE_luci-i18n-rc01-netled-zh-cn
 do
-	grep -Fqx "# $symbol is not set" defconfig/qualcommbe-rc01.config || require_y "$symbol"
+	if grep -Fqx "# $symbol is not set" defconfig/qualcommbe-rc01.config; then
+		! grep -Fqx "$symbol=y" "$config" || {
+			echo "Opted-out symbol is still enabled: $symbol (disable dependent rc01-netled packages too)" >&2; exit 1
+		}
+	else
+		require_y "$symbol"
+	fi
 done
 
 # Crash symbols need full DWARF (faddr2line); reduced debug info drops it.

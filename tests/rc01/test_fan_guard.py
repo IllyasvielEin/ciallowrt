@@ -571,10 +571,8 @@ class FanGuardTrace(FanGuardFixture):
                     result = self.run_guard(SCENARIOS[scenario], settle=False)
                     self.assertEqual((result[0], self.actions(result[1])),
                                      (self.expected_code(scenario), self.expected_actions(scenario)))
-                    # The last publish may still be cleaning up after the guard exits.
-                    deadline = time.monotonic() + 5
-                    while any(self.work.glob("**/rc01-fan-guard.json.*")) and time.monotonic() < deadline:
-                        time.sleep(0.02)
+                    # Wait for the last async publisher process group before checking cleanup.
+                    self.wait_for_guard_processes(self.guard_groups)
                     self.assertFalse(any(self.work.glob("**/rc01-fan-guard.json.*")))
                     self.assertFalse(self.state.exists())
 

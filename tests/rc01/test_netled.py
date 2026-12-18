@@ -951,6 +951,8 @@ class Package(unittest.TestCase):
             (defaults / "qualcommbe-rc01.config").write_text(config)
             result = project.validate(config)
             self.assertEqual(result.returncode, 0, result.stderr)
+            reselected = config.replace("# CONFIG_PACKAGE_rc01-netled is not set", "CONFIG_PACKAGE_rc01-netled=y")
+            self.assertIn("Opted-out symbol is still enabled: CONFIG_PACKAGE_rc01-netled", project.validate(reselected).stderr)
 
     def test_only_the_network_leds_are_named(self):
         self.assertEqual(sorted(set(re.findall(r"\b\w+:network\b", INIT.read_text()))), ["amber:network", "white:network"])
