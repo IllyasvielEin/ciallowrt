@@ -94,7 +94,11 @@ def make_project(work, defconfig=""):
             **recipes("golang/*-local-toolchain.patch"),
             **recipes("packages/*-tailscale-*.patch"),
         }),
-        "nikki": make_feed(project, "nikki", recipes("packages/*-mihomo-*.patch")),
+        "nikki": make_feed(project, "nikki", {
+            **recipes("packages/*-mihomo-*.patch"),
+            **recipes("packages/*-nikki-init-*.patch"),
+            **recipes("packages/*-nikki-block-*.patch"),
+        }),
         "daeuniverse": make_feed(project, "daeuniverse", {
             "honk/Makefile": (DAEUNIVERSE / "honk/Makefile").read_text(),
         }),

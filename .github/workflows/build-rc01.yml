@@ -247,7 +247,7 @@ jobs:
           } > "$TARGET_DIR/rc01-build-metadata.txt"
           cp target/linux/generic/backport-6.18/442-v6.19-mtd-spinand-esmt-f50d2g41ka-qpic-id.patch "$TARGET_DIR/rc01-nand-id-correction.patch"
           cp target/linux/qualcommbe/patches-6.18/0412-mtd-spinand-rc01-probe-diagnostics.patch "$TARGET_DIR/rc01-nand-probe-diagnostics.patch"
-          git -C feeds/nikki diff -- mihomo-meta/Makefile > "$TARGET_DIR/rc01-nikki-build.patch"
+          git -C feeds/nikki diff -- mihomo-meta/Makefile nikki/files/uci-defaults/init.sh nikki/files/ucode/hijack.ut > "$TARGET_DIR/rc01-nikki-build.patch"
           git -C feeds/daeuniverse diff -- honk/Makefile > "$TARGET_DIR/rc01-honk-build.patch"
           git -C feeds/packages diff -- lang/golang/golang-compiler.mk lang/golang/golang-host-build.mk > "$TARGET_DIR/rc01-go-build.patch"
           (cd "$TARGET_DIR"; sha256sum -- *xiaomi_be10000-squashfs-* > rc01-images.sha256)

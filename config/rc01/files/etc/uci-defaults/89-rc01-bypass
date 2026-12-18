@@ -5,70 +5,71 @@
 
 # Backup markers survive until init.d/done. Apply network defaults only on a fresh boot.
 if [ ! -f /sysupgrade.tgz ] && [ ! -f /tmp/sysupgrade.tar ]; then
-	uci -q batch <<'EOF'
-set network.lan.proto='dhcp'
-delete network.lan.ipaddr
-delete network.lan.netmask
-delete network.lan.gateway
-delete network.lan.dns
-set network.lan.device='br-lan'
-set network.lan.hostname='RC01'
-set system.@system[0].hostname='RC01'
-delete network.lan.ip6assign
-delete network.lan.ip6hint
-set network.lan.delegate='0'
-set network.wan.auto='0'
-set network.wan6.auto='0'
-set dhcp.lan.ignore='1'
-set dhcp.lan.dhcpv4='disabled'
-set dhcp.lan.ra='disabled'
-set dhcp.lan.dhcpv6='disabled'
-set dhcp.lan.ndp='disabled'
-set dhcp.@dnsmasq[0].cachesize='8192'
-set dhcp.@dnsmasq[0].ednspacket_max='1232'
-set dhcp.@dnsmasq[0].localservice='1'
-delete dhcp.@dnsmasq[0].min_cache_ttl
-delete dhcp.@dnsmasq[0].use_stale_cache
-set dhcp.@dnsmasq[0].nonegcache='0'
-set dhcp.@dnsmasq[0].dns_redirect='0'
-delete uhttpd.main.listen_https
-add_list uhttpd.main.listen_https='0.0.0.0:443'
-add_list uhttpd.main.listen_https='[::]:443'
-set uhttpd.main.redirect_https='0'
-set uhttpd.defaults.commonname='RC01'
-commit network
-commit dhcp
-commit system
-commit uhttpd
-EOF
+	uci set network.lan.proto='dhcp' || exit 1
+	uci -q delete network.lan.ipaddr || :
+	uci -q delete network.lan.netmask || :
+	uci -q delete network.lan.gateway || :
+	uci -q delete network.lan.dns || :
+	uci set network.lan.device='br-lan' || exit 1
+	uci set network.lan.hostname='RC01' || exit 1
+	uci set system.@system[0].hostname='RC01' || exit 1
+	uci -q delete network.lan.ip6assign || :
+	uci -q delete network.lan.ip6hint || :
+	uci set network.lan.delegate='0' || exit 1
+	uci set network.wan.auto='0' || exit 1
+	uci set network.wan6.auto='0' || exit 1
+	uci set dhcp.lan.ignore='1' || exit 1
+	uci set dhcp.lan.dhcpv4='disabled' || exit 1
+	uci set dhcp.lan.ra='disabled' || exit 1
+	uci set dhcp.lan.dhcpv6='disabled' || exit 1
+	uci set dhcp.lan.ndp='disabled' || exit 1
+	uci set dhcp.@dnsmasq[0].cachesize='8192' || exit 1
+	uci set dhcp.@dnsmasq[0].ednspacket_max='1232' || exit 1
+	uci set dhcp.@dnsmasq[0].localservice='1' || exit 1
+	uci -q delete dhcp.@dnsmasq[0].min_cache_ttl || :
+	uci -q delete dhcp.@dnsmasq[0].use_stale_cache || :
+	uci set dhcp.@dnsmasq[0].nonegcache='0' || exit 1
+	uci set dhcp.@dnsmasq[0].dns_redirect='0' || exit 1
+	uci -q delete uhttpd.main.listen_https || :
+	uci add_list uhttpd.main.listen_https='0.0.0.0:443' || exit 1
+	uci add_list uhttpd.main.listen_https='[::]:443' || exit 1
+	uci set uhttpd.main.redirect_https='1' || exit 1
+	uci set uhttpd.defaults.commonname='RC01' || exit 1
+	uci commit network || exit 1
+	uci commit dhcp || exit 1
+	uci commit system || exit 1
+	uci commit uhttpd || exit 1
 
 	# The board defaults already bridge lan1..lan4 and sfp, reserving wan (10G RJ45).
 	# Keep LAN forwarding but do not impose whole-LAN SNAT before proxy validation.
-	config_load firewall
+	config_load firewall || exit 1
+	zone_failed=0
 	rc01_lan_zone() {
 		local name
 		config_get name "$1" name
 		[ "$name" = lan ] || return 0
-		uci set "firewall.$1.forward=ACCEPT"
-		uci set "firewall.$1.masq=0"
+		uci set "firewall.$1.forward=ACCEPT" || zone_failed=1
+		uci set "firewall.$1.masq=0" || zone_failed=1
 	}
 	config_foreach rc01_lan_zone zone
-	uci commit firewall
+	[ "$zone_failed" = 0 ] || exit 1
+	uci commit firewall || exit 1
 fi
 
 # Keep VPN and proxy startup opt-in even after restoring settings.
-uci -q batch <<'EOF'
-set tailscale.settings=settings
-set tailscale.settings.service_enabled='0'
-commit tailscale
-EOF
+if [ -f /etc/config/tailscale ]; then
+	uci -q set tailscale.settings=settings
+	uci -q set tailscale.settings.service_enabled='0'
+	uci -q commit tailscale
+fi
 for service in tailscale tailscale-settings; do
 	[ ! -x "/etc/init.d/$service" ] || "/etc/init.d/$service" disable
 done
 
 # 90-honk-autostart preserves an explicit enabled value.
-if [ -e /etc/config/honk ]; then
+if [ -f /etc/config/honk ]; then
 	uci -q set honk.config.enabled='0'
 	uci -q commit honk
 fi
+# Restore markers disappear after this boot. Never retry optional failures as a cold flash.
 exit 0

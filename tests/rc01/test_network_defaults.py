@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "config/rc01/files/etc/uci-defaults/89-rc01-bypass"
 STUBS = r'''board_name() { printf '%s\n' "$RC01_TEST_BOARD"; }
 config_load() { :; }
-config_foreach() { "$1" lan; }
+config_foreach() { "$1" lan; return 0; }
 config_get() { name=lan; }
 uci() {
     case "$1" in
@@ -18,14 +18,17 @@ uci() {
     esac
     case "$1" in
         batch) cat ;;
-        set|commit) echo "$@" ;;
+        set|commit|delete|add_list) echo "$@" ;;
+    esac
+    case "$*" in
+        "$RC01_TEST_FAIL"*) [ -z "$RC01_TEST_FAIL" ] ;;
     esac
 }
 '''
 
 
 class DHCPDefaultsTests(unittest.TestCase):
-    def run_defaults(self, board="xiaomi,be10000", restore=None):
+    def run_defaults(self, board="xiaomi,be10000", restore=None, fail="", expected=0):
         source = SOURCE.read_text()
         self.assertEqual(source.count(". /lib/functions.sh"), 1)
         source = source.replace(". /lib/functions.sh", STUBS)
@@ -36,23 +39,25 @@ class DHCPDefaultsTests(unittest.TestCase):
                 source = source.replace(marker, str(path))
                 if marker == restore:
                     path.touch()
+            (work / "tailscale-config").touch()
+            source = source.replace("/etc/config/tailscale", str(work / "tailscale-config"))
             (work / "honk").touch()
             source = source.replace("/etc/config/honk", str(work / "honk"))
             log = work / "service-calls"
             for name in ("tailscale", "tailscale-settings"):
                 service = work / name
                 service.write_text("#!/bin/sh\nprintf '%s %s\\n' '" + name +
-                                   "' \"$*\" >>\"$RC01_TEST_SERVICE_LOG\"\n")
+                                   "' \"$*\" >>\"$RC01_TEST_SERVICE_LOG\"\n[ -z \"$RC01_TEST_FAIL\" ]\n")
                 service.chmod(0o755)
             source = source.replace("/etc/init.d/", str(work) + "/")
             env = dict(
                 os.environ,
-                RC01_TEST_BOARD=board,
+                RC01_TEST_BOARD=board, RC01_TEST_FAIL=fail,
                 RC01_TEST_SERVICE_LOG=str(log),
             )
             result = subprocess.run(["sh"], input=source, text=True,
                                     capture_output=True, env=env)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.returncode, expected, result.stderr)
             self.service_calls = log.read_text().splitlines() if log.exists() else []
             return result.stdout
 
@@ -100,19 +105,20 @@ class DHCPDefaultsTests(unittest.TestCase):
                                           "tailscale.settings.service_enabled": "0"})
                 self.assertEqual(self.service_calls, ["tailscale disable", "tailscale-settings disable"])
 
-    def test_restore_preserves_user_lan_and_services(self):
-        for lan in ({"proto": "static", "ipaddr": "192.168.50.3", "gateway": "192.168.50.1"},
-                    {"proto": "static", "ipaddr": "192.168.50.3"},
-                    {"proto": "static", "ipaddr": "192.168.1.1", "gateway": "192.168.1.254"},
-                    {"proto": "dhcp", "hostname": "client", "peerdns": "0", "dns": ["192.168.2.1"]}):
-            with self.subTest(lan=lan):
-                original = {"network.lan." + key: value for key, value in lan.items()}
-                original.update({"network.lan.device": "br-custom", "network.lan.delegate": "1",
-                                 "system.@system[0].hostname": "home", "network.wan.auto": "1",
-                                 "dhcp.lan.ignore": "0", "dhcp.@dnsmasq[0].min_cache_ttl": "60",
-                                 "uhttpd.main.redirect_https": "1", "firewall.lan.masq": "1"})
-                state = self.apply_writes(self.run_defaults(restore="/sysupgrade.tgz"), original.copy())
-                self.assertEqual({key: state.get(key) for key in original}, original)
+    def test_restore_finishes_even_when_optional_services_fail(self):
+        for failure in ("set tailscale.", "commit honk"):
+            with self.subTest(failure=failure):
+                output = self.run_defaults(restore="/sysupgrade.tgz", fail=failure)
+                self.assertIn(failure, output)
+                self.assertNotRegex(output, r"network|dhcp|firewall|uhttpd|system")
+
+    def test_cold_flash_propagates_core_write_failures(self):
+        for operation in ("set network.lan.proto", "set dhcp.lan.ignore", "set system.",
+                          "add_list uhttpd.", "set firewall.lan.forward", "set firewall.lan.masq",
+                          "commit network", "commit dhcp", "commit system", "commit uhttpd", "commit firewall"):
+            with self.subTest(operation=operation):
+                self.assertIn(operation, self.run_defaults(fail=operation, expected=1))
+        self.run_defaults(fail="delete network.lan.ipaddr")
 
     def test_dhcp_client_does_not_enable_lan_server_wan_or_router_tool(self):
         state = self.apply_writes(self.run_defaults(), {})
@@ -147,7 +153,7 @@ class DHCPDefaultsTests(unittest.TestCase):
             "uhttpd.main.listen_https": ["old-listener:443"],
         })
         self.assertEqual(state["uhttpd.main.listen_https"], ["0.0.0.0:443", "[::]:443"])
-        self.assertEqual(state["uhttpd.main.redirect_https"], "0")
+        self.assertEqual(state["uhttpd.main.redirect_https"], "1")
         self.assertEqual(state["uhttpd.defaults.commonname"], "RC01")
         self.assertFalse(any((ROOT / "config/rc01/files/etc" / name).exists()
                              for name in ("uhttpd.key", "uhttpd.crt")))

@@ -28,6 +28,8 @@ esac
 rc01_patches='packages:config/rc01/patches/golang/100-rc01-local-toolchain.patch
 packages:config/rc01/patches/packages/100-tailscale-1.104.6.patch
 nikki:config/rc01/patches/packages/110-mihomo-1.19.35.patch
+nikki:config/rc01/patches/packages/120-nikki-init-credentials.patch
+nikki:config/rc01/patches/packages/130-nikki-block-direct-proxy.patch
 daeuniverse:config/rc01/patches/honk/100-rc01-honk-source.patch'
 
 # Verify every patched feed before trusting its recipes, including setup-go's input.

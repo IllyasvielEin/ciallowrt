@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+--- a/nikki/files/ucode/hijack.ut
++++ b/nikki/files/ucode/hijack.ut
+@@ -169,6 +169,15 @@
+ -%}
+ 
+ table inet nikki {
++	chain reject_direct_proxy {
++		type filter hook prerouting priority mangle - 2; policy accept;
++		{% for (let port in [redir_port, tproxy_port]): %}
++		{% if (port): %}
++		iifname != "lo" fib daddr type local meta l4proto { tcp, udp } th dport {{ port }} reject
++		{% endif %}
++		{% endfor %}
++	}
++
+ 	set dns_hijack_nfproto {
+ 		type nf_proto
+ 		{% if (length(dns_hijack_nfproto) > 0): %}
