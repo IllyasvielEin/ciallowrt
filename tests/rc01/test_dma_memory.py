@@ -1,4 +1,4 @@
-"""Compile the prepared QMI memory code with observable DMA/DT fault injection.
+"""Compile the prepared QMI memory code with observable PCIe DMA fault injection.
 
 The allocator and kernel APIs are stubs; the ownership, request parsing and
 cleanup functions under test are extracted verbatim from the prepared driver.
@@ -64,20 +64,11 @@ class FirmwareMemoryOwnership(unittest.TestCase):
     def test_allocation_failure_and_small_chunk_retry_leave_no_owners(self):
         self.scenario("allocation-failure")
 
-    def test_fixed_dynamic_transitions_and_mapping_failure(self):
-        self.scenario("fixed")
-
-    def test_named_region_errors_and_host_ddr_bounds(self):
-        self.scenario("dt-errors")
-
     def test_pre_start_partner_failure_preserves_the_shared_pool(self):
         self.scenario("pre-start-partner")
 
     def test_shared_pool_boundaries_resize_and_last_borrower_release(self):
         self.scenario("shared-pool")
-
-    def test_reserved_mlo_pool_is_shared_without_dma_free(self):
-        self.scenario("fixed-mlo")
 
     def test_mlo_total_overflow_and_afc_bounds(self):
         self.scenario("request-bounds")

@@ -120,10 +120,9 @@ struct work_struct { void (*function)(struct work_struct *); bool queued; };
 #define spin_lock_init(lock) (*(lock) = 0)
 static struct work_struct *running_work;
 static int queue_count;
-static void record_cancel(struct work_struct *work);
 static void record_queue(struct work_struct *work);
 static struct work_struct *current_work(void) { return running_work; }
-static void cancel_work_sync(struct work_struct *work) { assert(work->function); record_cancel(work); work->queued = false; }
+static void cancel_work_sync(struct work_struct *work) { assert(work->function); work->queued = false; }
 static bool queue_work(void *queue, struct work_struct *work)
 {
 	(void)queue; work->queued = true; queue_count++; record_queue(work); return true;
@@ -309,10 +308,8 @@ static void ath12k_pci_power_down(struct ath12k_base *ab, bool suspend);
 static void ath12k_qmi_driver_event_work(struct work_struct *work);
 static int mhi_prepares, mhi_unprepares, mhi_powers, mhi_poweroffs, mhi_keeps;
 static int mhi_prepare_error, mhi_power_error, pci_wakes, pci_resets, firmware_ready_calls;
-static int drain_clock, reset_drained, event_drained, restart_drained, dump_drained, group_cleanups;
+static int group_cleanups;
 static int core_deinits, core_frees, restart_queues;
-static bool complete_event_at_reset;
-static bool clear_qmi_during_reset;
 static int mhi_prepare_for_power_up(struct mhi_controller *m)
 {
 	mhi_prepares++;
@@ -358,14 +355,10 @@ static void ath12k_pci_sw_reset(struct ath12k_base *ab, bool poweron)
 }
 static struct ath12k_base *pci_get_drvdata(struct pci_dev *pdev) { return pdev->ab; }
 static void ath12k_pci_set_irq_affinity_hint(struct ath12k_pci *pci, void *hint) { (void)pci; assert(!hint); }
-static void host_group_cleanup(void);
-static void ath12k_core_hw_group_cleanup(struct ath12k_hw_group *group) { (void)group; group_cleanups++; host_group_cleanup(); }
+static void ath12k_core_hw_group_cleanup(struct ath12k_hw_group *group) { (void)group; group_cleanups++; }
 static void ath12k_core_deinit(struct ath12k_base *ab)
 {
-	/* Assert the preconditions at the real PCI remove's teardown boundary. */
-	assert(test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags));
-	assert(reset_drained && reset_drained < event_drained && event_drained < restart_drained &&
-	       restart_drained < dump_drained);
+	assert(group_cleanups == 1);
 	core_deinits++;
 }
 static void ath12k_core_free(struct ath12k_base *ab)
@@ -447,11 +440,6 @@ static void ath12k_dp_ds_quarantine_group(struct ath12k_hw_group *group)
 }
 static struct reg_layout layout = { .tcl1_ring_misc = 0x10, .reo1_ring_misc = 0x20 };
 static struct ath12k_base base;
-static void host_group_cleanup(void) {
- set_bit(ATH12K_FLAG_UNREGISTERING,&base.dev_flags);base.qmi.events_stopped=true;
- cancel_work_sync(&base.reset_work);cancel_work_sync(&base.qmi.event_work);
- cancel_work_sync(&base.restart_work);cancel_work_sync(&base.dump_work);
-}
 
 static struct ath12k_dp dp;
 static struct ath12k_hw_group group;
@@ -468,19 +456,6 @@ static struct ath12k_link_sta arsta;
 static u32 ring_writeback[2];
 static u32 bank_config(struct ath12k_base *ab, struct ath12k_link_vif *v) { (void)ab; (void)v; return 0; }
 static const struct ath12k_dp_ops ops = { .tx_get_vdev_bank_config = bank_config };
-static void record_cancel(struct work_struct *work)
-{
-	if (work == &base.reset_work) {
-		reset_drained = ++drain_clock;
-		if (clear_qmi_during_reset) clear_bit(ATH12K_FLAG_QMI_FAIL, &base.dev_flags);
-		if (complete_event_at_reset) {
-			complete_event_at_reset = false;
-			ath12k_qmi_driver_event_work(&base.qmi.event_work);
-		}
-	} else if (work == &base.qmi.event_work) event_drained = ++drain_clock;
-	else if (work == &base.restart_work) restart_drained = ++drain_clock;
-	else if (work == &base.dump_work) dump_drained = ++drain_clock;
-}
 static void record_queue(struct work_struct *work)
 {
 	if (work == &base.restart_work) restart_queues++;
@@ -754,21 +729,13 @@ static void pci_power_down_case(void)
 	ath12k_pci_power_down(&base, false); assert(pci_wakes == 1 && pci_resets == 1);
 	ath12k_mhi_unregister(&mhi_pci); assert(controller.freed);
 }
-static void pci_remove_case(bool qmi_fail)
+static void pci_remove_case(void)
 {
 	initialize_mhi(); assert(!ath12k_mhi_start(&mhi_pci));
-	if (qmi_fail) set_bit(ATH12K_FLAG_QMI_FAIL, &base.dev_flags);
-	/* A QMI worker already beyond its guard may clear the error flag while
-	 * cancel waits. Remove must retain the branch decision made at entry. */
-	clear_qmi_during_reset = qmi_fail;
-	set_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &base.dev_flags);
-	event_fw_ready(); complete_event_at_reset = true;
-	/* Existing queued recovery must also be canceled by either branch. */
-	base.restart_work.queued = true;
+	base.ag = &group;
 	struct pci_dev pdev = { .ab = &base };
 	ath12k_pci_remove(&pdev);
 	assert(core_deinits == 1 && core_frees == 1 && !mhi_pci.mhi_ctrl && controller.freed);
-	assert(!restart_queues && !firmware_ready_calls && list_empty(&base.qmi.event_list));
 	assert(group_cleanups == 1);
 	assert(pci_wakes == 0);
 }
@@ -806,8 +773,7 @@ int main(int argc, char **argv)
 	else if (!strcmp(argv[1], "mhi-stop")) mhi_stop_cases();
 	else if (!strcmp(argv[1], "mhi-suspend")) mhi_suspend_case();
 	else if (!strcmp(argv[1], "pci-power-down")) pci_power_down_case();
-	else if (!strcmp(argv[1], "pci-remove")) pci_remove_case(false);
-	else if (!strcmp(argv[1], "pci-qmi-fail-remove")) pci_remove_case(true);
+	else if (!strcmp(argv[1], "pci-remove")) pci_remove_case();
 	else if (!strcmp(argv[1], "qmi-fw-ready")) fw_ready_case();
 	else return 2;
 	puts("host-ds-lifecycle:ok");

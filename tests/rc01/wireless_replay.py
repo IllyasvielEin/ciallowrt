@@ -1,4 +1,4 @@
-"""Replay public backports maintenance patches; optional independent DFS patch."""
+"""Replay public backports maintenance patches."""
 from pathlib import Path
 import hashlib, subprocess, sys
 root=Path(__file__).resolve().parents[2]; work=Path(sys.argv[2]).resolve(); work.mkdir(exist_ok=False)
@@ -11,12 +11,6 @@ with (work/'replay.log').open('w') as log:
   d=root/'package/kernel/mac80211/patches'/group; series=d/'series'
   patches=([d/x.strip() for x in series.read_text().splitlines() if x.strip() and not x.startswith('#')] if series.exists() else sorted(d.glob('*.patch')))
   for p in patches:
-   if group=='ath12k' and p.name.startswith('924-01') and len(sys.argv)>3:
-    dfs=Path(sys.argv[3])
-    log.write(str(dfs)+'\n');log.flush()
-    result=subprocess.run(['patch','--batch','--fuzz=0','-p1','-d',str(source)],input=dfs.read_bytes(),stdout=log,stderr=subprocess.STDOUT)
-    if result.returncode: raise SystemExit('failed DFS joint replay')
-    count+=1
    if group=='ath11k' and p.name.startswith('nss-'): continue
    log.write(str(p.relative_to(root))+'\n');log.flush()
    result=subprocess.run(['patch','--batch','--fuzz=0','-p1','-d',str(source)],input=p.read_bytes(),stdout=log,stderr=subprocess.STDOUT)

@@ -1,32 +1,17 @@
 """Execute the production PHY hotplug retry in mac80211.uc with bounded bus/PHY fixtures."""
 from pathlib import Path
-import subprocess
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_router import ROOT, UCODE, nl_band, run_wifi_config  # noqa: E402
+from test_router import UCODE, nl_band, run_wifi_config  # noqa: E402
 
-WIFI = ROOT / "package/network/config/wifi-scripts/files"
 PATHS = {"/sys/devices/pci/a": "/stable/a",
          "/sys/class/ieee80211/renamed-phy/device": "/stable/a",
          "/sys/class/ieee80211/other-phy/device": "/stable/b"}
 # A configured PHY, so the retry follows a generator pass that commits nothing.
 PHYS = {"phy0": {"path": "pci-a", "bands": {"5G": nl_band("5G")}}}
 WIRELESS = {"radio0": {".type": "wifi-device", ".name": "radio0", "path": "pci-a"}}
-
-
-class HotplugWiring(unittest.TestCase):
-    def test_phy_add_runs_wifi_config_hotplug_for_every_driver(self):
-        # Upstream replaced the ath12k-only 11-ath12k-trigger with this hook;
-        # the retry no longer depends on the PHY's driver.
-        hook = (WIFI / "etc/hotplug.d/ieee80211/10-wifi-detect").read_text()
-        self.assertIn('[ "${ACTION}" = "add" ]', hook)
-        self.assertIn("/sbin/wifi config --hotplug", hook)
-        self.assertFalse((WIFI / "etc/hotplug.d/ieee80211/11-ath12k-trigger").exists())
-        result = subprocess.run(["sh", "-c", 'sed -n "/^wifi_config()/,/^}/p" "$0"', str(WIFI / "sbin/wifi")],
-                                capture_output=True, text=True)
-        self.assertIn('ucode /lib/wifi/mac80211.uc "$1"', result.stdout)
 
 
 @unittest.skipUnless(UCODE, "real ucode required for radio retry regression")

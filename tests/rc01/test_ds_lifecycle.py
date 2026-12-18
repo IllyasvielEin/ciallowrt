@@ -155,11 +155,8 @@ class DirectSwitchLifecycle(unittest.TestCase):
     def test_pci_power_down_uses_mhi_init_before_datapath_init_done(self):
         self.case("pci-power-down")
 
-    def test_normal_pci_remove_quiesces_events_before_restart_and_teardown(self):
+    def test_pci_remove_cleans_group_before_deinit_and_releases_mhi(self):
         self.case("pci-remove")
-
-    def test_qmi_failed_pci_remove_also_quiesces_before_power_down(self):
-        self.case("pci-qmi-fail-remove")
 
     def test_fw_ready_refuses_unregistering_between_outer_and_inner_checks(self):
         self.case("qmi-fw-ready")

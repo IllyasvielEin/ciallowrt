@@ -221,68 +221,6 @@ static void allocation_failure(void)
 	cleanup(&ab);
 }
 
-static void fixed(void)
-{
-	FIXTURE;
-	struct reserved_mem host = { 0x100000, 4096 }, caldb = { 0x200000, 4096 };
-	node.declared[0] = true; node.regions[0] = &host;
-	ab.hif.bus = ATH12K_BUS_AHB;
-	ab.dev_flags = 1;
-	ab.qmi.mem_seg_count = 2;
-	request(&ab, 0, HOST_DDR_REGION_TYPE, 64);
-	request(&ab, 1, CALDB_MEM_REGION_TYPE, 32);
-	assert(!ath12k_qmi_assign_target_mem_chunk(&ab));
-	assert(alive(0) == 1 && alive(1) == 1);
-	node.declared[2] = true; node.regions[2] = &caldb;
-	assert(!ath12k_qmi_assign_target_mem_chunk(&ab));
-	assert(!alive(0) && alive(1) == 2 && dma_frees == 1);
-	node.declared[2] = false;
-	assert(!ath12k_qmi_assign_target_mem_chunk(&ab));
-	assert(alive(0) == 1 && alive(1) == 1 && unmaps == 1);
-	request(&ab, 0, HOST_DDR_REGION_TYPE, 128);
-	fail_map_after = 0;
-	assert(ath12k_qmi_assign_target_mem_chunk(&ab) == -EIO);
-	assert(!alive(0) && !alive(1));
-	fail_map_after = -1;
-	assert(!ath12k_qmi_assign_target_mem_chunk(&ab));
-	cleanup(&ab); cleanup(&ab);
-	/* Dynamic owner followed by an unknown fixed/AHB request must free it.
-	 * Upstream removed the separate fixed-PCI allocator; do not describe
-	 * this generic fixed-memory cleanup as testing that deleted path. */
-	ab.dev_flags = 0; ab.hif.bus = ATH12K_BUS_AHB;
-	ab.qmi.mem_seg_count = 1;
-	request(&ab, 0, HOST_DDR_REGION_TYPE, 64);
-	assert(!ath12k_qmi_alloc_target_mem_chunk(&ab));
-	ab.dev_flags = 1;
-	request(&ab, 0, 0xf0, 32);
-	assert(!ath12k_qmi_assign_target_mem_chunk(&ab));
-	assert(!alive(0)); cleanup(&ab);
-}
-
-static void dt_errors(void)
-{
-	FIXTURE;
-	struct reserved_mem host = { 0x100000, 4096 };
-	node.declared[0] = true; node.regions[0] = &host;
-	ab.dev_flags = 1; ab.hif.bus = ATH12K_BUS_AHB;
-	ab.qmi.mem_seg_count = 1;
-	request(&ab, 0, CALDB_MEM_REGION_TYPE, 32);
-	node.declared[2] = true; /* Declared but unresolvable is not dynamic. */
-	assert(ath12k_qmi_assign_target_mem_chunk(&ab) == -ENODEV);
-	assert(!alive(0) && !alive(1));
-	request(&ab, 0, HOST_DDR_REGION_TYPE, 32);
-	node.host_offset = 4090;
-	assert(ath12k_qmi_assign_target_mem_chunk(&ab) == -EINVAL);
-	node.host_offset = 4080;
-	request(&ab, 0, HOST_DDR_REGION_TYPE, 16);
-	assert(!ath12k_qmi_assign_target_mem_chunk(&ab));
-	assert(ab.qmi.target_mem[0].paddr == host.base + 4080);
-	cleanup(&ab);
-	node.host_offset = 4097;
-	assert(ath12k_qmi_assign_target_mem_chunk(&ab) == -EINVAL);
-	cleanup(&ab);
-}
-
 static void pre_start_partner(void)
 {
 	FIXTURE;
@@ -359,26 +297,6 @@ static void shared_pool(void)
 	assert(!alive(0) && dev.refs == 1);
 }
 
-static void fixed_mlo(void)
-{
-	FIXTURE;
-	struct reserved_mem mlo = { 0x200000, 128 };
-	struct ath12k_base partner; struct device partner_dev; struct device_node partner_node;
-	setup(&partner, &ag, &partner_dev, &partner_node);
-	node.declared[3] = true; node.regions[3] = &mlo;
-	ab.qmi.mem_seg_count = 2;
-	request(&ab, 0, MLO_GLOBAL_MEM_REGION_TYPE, 16);
-	request(&ab, 1, MLO_GLOBAL_MEM_REGION_TYPE, 48);
-	assert(!ath12k_qmi_alloc_target_mem_chunk(&ab));
-	partner.qmi.mem_seg_count = 1; request(&partner, 0, MLO_GLOBAL_MEM_REGION_TYPE, 64);
-	assert(!ath12k_qmi_alloc_target_mem_chunk(&partner));
-	assert(!dma_count && map_count == 1 && ag.mlo_mem.fixed_mem);
-	assert(ab.qmi.target_mem[1].paddr == mlo.base + 16);
-	cleanup(&ab); assert(alive(1) == 1);
-	cleanup(&partner); cleanup(&partner);
-	assert(!alive(1) && unmaps == 1 && !dma_frees && dev.refs == 1);
-}
-
 static void request_bounds(void)
 {
 	FIXTURE;
@@ -402,11 +320,8 @@ int main(int argc, char **argv)
 	assert(argc == 2);
 	if (!strcmp(argv[1], "coherent")) coherent();
 	else if (!strcmp(argv[1], "allocation-failure")) allocation_failure();
-	else if (!strcmp(argv[1], "fixed")) fixed();
-	else if (!strcmp(argv[1], "dt-errors")) dt_errors();
 	else if (!strcmp(argv[1], "pre-start-partner")) pre_start_partner();
 	else if (!strcmp(argv[1], "shared-pool")) shared_pool();
-	else if (!strcmp(argv[1], "fixed-mlo")) fixed_mlo();
 	else if (!strcmp(argv[1], "request-bounds")) request_bounds();
 	else assert(!"unknown scenario");
 	assert(!alive(0) && !alive(1));

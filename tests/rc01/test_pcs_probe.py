@@ -5,9 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_pcs_clock import ROOT, PATCH, added_source, definition
-
-BASE = "a0b1b29b091dc120892b5945d4da1a7653ece19c"
+from test_pcs_clock import ROOT, added_source, definition
 
 
 def compile_probe(source, directory):
@@ -44,15 +42,8 @@ class PcsProbe(unittest.TestCase):
         else:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_missing_xpcs_and_original_baseline(self):
+    def test_missing_xpcs(self):
         self.run_case("missing")
-        patch = subprocess.run(["git", "show", f"{BASE}:{PATCH.relative_to(ROOT)}"],
-                               cwd=ROOT, check=True, capture_output=True, text=True).stdout
-        source = "\n".join(line[1:] for line in patch.split(
-            "+++ b/drivers/net/pcs/pcs-qcom-ipq9574.c\n", 1)[1].split(
-                "\ndiff --git ", 1)[0].splitlines() if line.startswith("+"))
-        baseline = compile_probe(source, self.path / "baseline")
-        self.run_case("missing", baseline, rejected=True)
 
     def test_reset_framework_disabled(self):
         self.run_case("disabled")

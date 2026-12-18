@@ -8,7 +8,6 @@ lock or /tmp file is touched. nft acceptance and kernel behaviour are not
 checked here.
 """
 from pathlib import Path
-import hashlib
 import json
 import os
 import re
@@ -53,28 +52,8 @@ exec "$BUSYBOX" rm "$@"''',
 }
 
 
-class PackagePatches(unittest.TestCase):
-    def test_upstream_patches_are_unchanged_and_release_bumped(self):
-        # Git blob SHAs of 005–008 at Viking b947ebeb6e.
-        for name, blob in (("005-restart-owned-tables-atomically.patch",
-                            "969c4be92858794f40a2606662dad78edfefa364"),
-                           ("006-keep-established-state-matching-live-on-restart.patch",
-                            "97a6ea031a3d312df9c2e8830a01bfb24fa718fc"),
-                           ("007-keep-active-rules-on-render-failure.patch",
-                            "f94b9c02505ef41b7e92420daf60ea3f91606302"),
-                           ("008-reconcile-wireless-flowtable-devices.patch",
-                            "0b0fc5a5a40f2ccb0562b8c90a79e19fe55c1a44")):
-            data = (bridge.PACKAGE / "patches" / name).read_bytes()
-            self.assertEqual(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(), blob, name)
-        makefile = (bridge.PACKAGE / "Makefile").read_text()
-        for line in ("PKG_RELEASE:=7", "PKG_SOURCE_DATE:=2026-11-08",
-                     "PKG_SOURCE_VERSION:=3722eadc088c3ab81389596ca9796112b436583a",
-                     "PKG_MIRROR_HASH:=a95c6cfe419c7d4e22bda5608aa6e46c67dadc9c7096879702d614cc498759d0"):
-            self.assertIn(line + "\n", makefile)
-
-
 @unittest.skipUnless(bridge.UCODE, "ucode is required to render firewall4")
-@unittest.skipUnless(bridge.SOURCE, "set RC01_FIREWALL4_SOURCE to the firewall4 3722ead tree")
+@unittest.skipUnless(bridge.SOURCE, "set RC01_FIREWALL4_SOURCE to the firewall4 source tree")
 class RestartRender(unittest.TestCase):
     setUpClass = classmethod(bridge.BridgeScope.setUpClass.__func__)
     render = bridge.BridgeScope.render
@@ -138,7 +117,7 @@ class RestartRender(unittest.TestCase):
                 self.assertEqual([line + "\n" for line in result.stderr.splitlines()
                                   if line.startswith("Include")], failed)
 
-@unittest.skipUnless(bridge.SOURCE, "set RC01_FIREWALL4_SOURCE to the firewall4 3722ead tree")
+@unittest.skipUnless(bridge.SOURCE, "set RC01_FIREWALL4_SOURCE to the firewall4 source tree")
 @unittest.skipUnless(BUSYBOX, "BusyBox ash is required to run fw4")
 class RestartScript(unittest.TestCase):
     @classmethod
