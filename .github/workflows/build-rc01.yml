@@ -65,7 +65,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             build-essential clang llvm flex bison gawk gcc-multilib gettext git \
-            libncurses-dev libssl-dev zlib1g-dev python3-dev python3-setuptools \
+            libncurses-dev libssl-dev zlib1g-dev libjson-c-dev python3-dev python3-setuptools \
             python3-pyelftools python3-cryptography rsync swig unzip file wget \
             cmake libclang-dev pkg-config ca-certificates xz-utils zstd device-tree-compiler mtd-utils squashfs-tools shellcheck busybox curl bzip2
 
