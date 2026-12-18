@@ -145,16 +145,6 @@
 	};
 
 	reserved-memory {
-		/delete-node/ tzapp@4d600000;
-		/* All three RC01 radios are PCIe: no enabled Q6 consumer. */
-		/delete-node/ wcss@4ab00000;
-
-		/* RC01's TrustZone application precedes the bootloader region. */
-		tzapp_rc01: tzapp@49b00000 {
-			reg = <0x0 0x49b00000 0x0 0x00600000>;
-			no-map;
-		};
-
 		/* Preserve kernel crash logs across a warm reboot. */
 		ramoops@90000000 {
 			compatible = "ramoops";
@@ -290,8 +280,6 @@
 };
 
 &pcie1 {
-	pinctrl-0 = <&pcie1_default>;
-	pinctrl-names = "default";
 	perst-gpios = <&tlmm 26 GPIO_ACTIVE_LOW>;
 	status = "okay";
 };
@@ -301,8 +289,6 @@
 };
 
 &pcie2 {
-	pinctrl-0 = <&pcie2_default>;
-	pinctrl-names = "default";
 	perst-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
 	status = "okay";
 };
@@ -614,11 +600,8 @@
 &wifi1 {
 	/* Preserve RC01 firmware capacity despite the shared mode-1 default. */
 	/delete-property/ qcom,ath12k-fw-memory-mode;
-	/* Use slab RX buffers without changing firmware or host capacity. */
-	qcom,rx-skb-slab;
 	qcom,board-id = <1>;
 	qcom,calibration-variant = "Xiaomi-BE10000";
-	qcom,num-radios = <1>;
 	qcom,force-unique-qrtr-id;
 	nvmem-cells = <&macaddr_art_6 2>;
 	nvmem-cell-names = "mac-address";
@@ -627,11 +610,8 @@
 &wifi2 {
 	/* Preserve RC01 firmware capacity despite the shared mode-1 default. */
 	/delete-property/ qcom,ath12k-fw-memory-mode;
-	/* Use slab RX buffers without changing firmware or host capacity. */
-	qcom,rx-skb-slab;
 	qcom,board-id = <4>;
 	qcom,calibration-variant = "Xiaomi-BE10000";
-	qcom,num-radios = <1>;
 	qcom,force-unique-qrtr-id;
 	nvmem-cells = <&macaddr_art_6 3>;
 	nvmem-cell-names = "mac-address";
@@ -640,18 +620,9 @@
 &wifi3 {
 	/* Preserve RC01 firmware capacity despite the shared mode-1 default. */
 	/delete-property/ qcom,ath12k-fw-memory-mode;
-	/* Use slab RX buffers without changing firmware or host capacity. */
-	qcom,rx-skb-slab;
 	qcom,board-id = <2>;
 	qcom,calibration-variant = "Xiaomi-BE10000";
-	qcom,num-radios = <1>;
 	qcom,force-unique-qrtr-id;
 	nvmem-cells = <&macaddr_art_6 4>;
 	nvmem-cell-names = "mac-address";
-};
-
-/* PCIe/MHI radios do not use the integrated WCSS remote processor. */
-&q6v5_wcss {
-	status = "disabled";
-	/delete-property/ memory-region;
 };

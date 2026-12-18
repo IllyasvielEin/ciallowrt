@@ -255,10 +255,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="rc01-dtb-") as temporary:
         output = Path(temporary) / "rc01.dtb"
         compile_dtb(args.kernel, output)
-        blob = output.read_bytes()
-        images.verify_thermal_dtb(blob)
-        images.verify_ppe_dtb(blob)
-        result.update(images.verify_platform_dtb(blob))
+        tree = images.Fdt(output.read_bytes())
+        images.verify_thermal_dtb(tree)
+        images.verify_ppe_dtb(tree)
+        result.update(images.verify_platform_dtb(tree))
     result["physical_acceptance"] = "not-performed"
     print(json.dumps(result, indent=2))
 

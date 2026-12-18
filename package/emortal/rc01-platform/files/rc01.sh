@@ -116,9 +116,15 @@ rc01_check_image() (
 	get_image "$1" | tar -tf - > "$work/members" || {
 		rc01_fail 'not a readable sysupgrade tar'; exit 1
 	}
-	directory="$(awk '/^sysupgrade-[^\/]+\/kernel$/ { sub(/\/kernel$/, ""); dir=$0; count++ }
-		END { if (count == 1) print dir; else exit 1 }' "$work/members")" || {
-		rc01_fail 'expected exactly one sysupgrade kernel'; exit 1
+	# Match the directory that nand_upgrade_tar selects from the first sysupgrade-*/ entry.
+	directory="$(awk '
+		/^sysupgrade-.*\/$/ { dir=$0; dirs++ }
+		/^sysupgrade-[^\/]+\/kernel$/ { kernel=$0; kernels++ }
+		END {
+			if (dirs != 1 || kernels != 1 || kernel != dir "kernel") exit 1
+			sub(/\/$/, "", dir); print dir
+		}' "$work/members")" || {
+		rc01_fail 'expected exactly one sysupgrade kernel in a single sysupgrade directory'; exit 1
 	}
 	get_image "$1" | tar -xOf - "$directory/kernel" > "$work/kernel" || exit 1
 	kernel_bytes="$(wc -c < "$work/kernel")"

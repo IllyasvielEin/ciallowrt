@@ -123,9 +123,10 @@ class PreparedPlatform(unittest.TestCase):
         self.assertFalse(platform.verify_wireless(Path(WIRELESS))["hw1_mlo"])
 
     def test_actual_project_dtb(self):
-        images.verify_thermal_dtb(self.blob)
-        images.verify_ppe_dtb(self.blob)
-        result = images.verify_platform_dtb(self.blob)
+        tree = images.Fdt(self.blob)
+        images.verify_thermal_dtb(tree)
+        images.verify_ppe_dtb(tree)
+        result = images.verify_platform_dtb(tree)
         self.assertEqual(result["cma_mib"], 320)
         self.assertEqual(result["radio_board_ids"], [1, 4, 2])
 
@@ -140,6 +141,19 @@ class PreparedPlatform(unittest.TestCase):
         images.verify_kernel_memory(tree, 0x41000000, 0x49B00000 - 0x41000000)
         # The old 43 MiB Q6 carveout is now ordinary memory on PCIe-only RC01.
         images.verify_kernel_memory(tree, 0x4AB00000, 0x2B00000)
+
+    def test_root_must_appear_once_across_both_bootargs_properties(self):
+        for case, prop, value in (
+            ("wrong", "bootargs-append", " root=/dev/ubiblock0_0 cma=320M"),
+            ("missing", "bootargs-append", " cma=320M"),
+            ("duplicate", "bootargs", "root=/dev/ubiblock0_1"),
+        ):
+            with self.subTest(case=case):
+                path = Path(self.temp.name) / "bad-root.dtb"
+                path.write_bytes(self.blob)
+                subprocess.run(["fdtput", "-t", "s", str(path), "/chosen", prop, value], check=True)
+                with self.assertRaisesRegex(images.VerificationError, "UBI0 rootfs volume 1"):
+                    images.verify_platform_dtb(images.Fdt(path.read_bytes()))
 
     def test_damaged_compiled_board_contracts_are_rejected(self):
         # fdtput edits the compiled tree itself, covering real phandles and paths.
@@ -156,14 +170,14 @@ class PreparedPlatform(unittest.TestCase):
                 path.write_bytes(self.blob)
                 subprocess.run(["fdtput", "-t", kind, str(path), node, prop, *values], check=True, capture_output=True)
                 with self.assertRaises(images.VerificationError):
-                    images.verify_platform_dtb(path.read_bytes())
+                    images.verify_platform_dtb(images.Fdt(path.read_bytes()))
 
         path = Path(self.temp.name) / "missing-phy-reset-before-id.dtb"
         path.write_bytes(self.blob)
         subprocess.run(["fdtput", "-d", str(path), one("/ethernet-phy@0"), "reset-before-id-read"],
                        check=True, capture_output=True)
         with self.assertRaisesRegex(images.VerificationError, "Aquantia must be reset before its ID is read"):
-            images.verify_platform_dtb(path.read_bytes())
+            images.verify_platform_dtb(images.Fdt(path.read_bytes()))
 
     def test_slab_and_remoteproc_ownership_are_checked_in_compiled_dtb(self):
         tree = images.Fdt(self.blob)
@@ -182,7 +196,7 @@ class PreparedPlatform(unittest.TestCase):
                 tail = arguments[len(options):]
                 subprocess.run(["fdtput", *options, str(path), *tail], check=True, capture_output=True)
                 with self.assertRaises(images.VerificationError):
-                    images.verify_platform_dtb(path.read_bytes())
+                    images.verify_platform_dtb(images.Fdt(path.read_bytes()))
 
     def test_old_ds_gate_and_missing_ingress_configuration_are_rejected(self):
         with tempfile.TemporaryDirectory(prefix="rc01-wireless-reject-") as temporary:

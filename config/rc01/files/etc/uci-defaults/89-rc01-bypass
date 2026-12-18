@@ -3,29 +3,14 @@
 . /lib/functions.sh
 [ "$(board_name)" = xiaomi,be10000 ] || exit 0
 
-# Obtain the LAN management address from the upstream DHCP server on first boot,
-# while preserving an already configured static bypass LAN across sysupgrade.
-# Keep the LAN DHCP server and unattended proxy/VPN services disabled.
-lan_proto="$(uci -q get network.lan.proto || true)"
-lan_ipaddr="$(uci -q get network.lan.ipaddr || true)"
-lan_gateway="$(uci -q get network.lan.gateway || true)"
-preserve_static_lan=0
-if [ "$lan_proto" = static ] && [ -n "$lan_ipaddr" ] && [ -n "$lan_gateway" ] &&
-   [ "$lan_ipaddr" != 192.168.1.1 ] && [ "${lan_ipaddr%%/*}" != 192.168.1.1 ]; then
-	preserve_static_lan=1
-fi
-
-if [ "$preserve_static_lan" -eq 0 ]; then
+# Backup markers survive until init.d/done. Apply network defaults only on a fresh boot.
+if [ ! -f /sysupgrade.tgz ] && [ ! -f /tmp/sysupgrade.tar ]; then
 	uci -q batch <<'EOF'
 set network.lan.proto='dhcp'
 delete network.lan.ipaddr
 delete network.lan.netmask
 delete network.lan.gateway
 delete network.lan.dns
-EOF
-fi
-
-uci -q batch <<'EOF'
 set network.lan.device='br-lan'
 set network.lan.hostname='RC01'
 set system.@system[0].hostname='RC01'
@@ -46,8 +31,6 @@ delete dhcp.@dnsmasq[0].min_cache_ttl
 delete dhcp.@dnsmasq[0].use_stale_cache
 set dhcp.@dnsmasq[0].nonegcache='0'
 set dhcp.@dnsmasq[0].dns_redirect='0'
-set tailscale.settings=settings
-set tailscale.settings.service_enabled='0'
 delete uhttpd.main.listen_https
 add_list uhttpd.main.listen_https='0.0.0.0:443'
 add_list uhttpd.main.listen_https='[::]:443'
@@ -56,32 +39,34 @@ set uhttpd.defaults.commonname='RC01'
 commit network
 commit dhcp
 commit system
-commit tailscale
 commit uhttpd
 EOF
 
-# The board defaults already bridge lan1..lan4 and sfp, reserving wan (10G RJ45).
-# Keep LAN forwarding but do not impose whole-LAN SNAT before proxy validation.
-config_load firewall
-rc01_lan_zone() {
-	local name
-	config_get name "$1" name
-	[ "$name" = lan ] || return 0
-	uci set "firewall.$1.forward=ACCEPT"
-	uci set "firewall.$1.masq=0"
-}
-config_foreach rc01_lan_zone zone
-uci commit firewall
+	# The board defaults already bridge lan1..lan4 and sfp, reserving wan (10G RJ45).
+	# Keep LAN forwarding but do not impose whole-LAN SNAT before proxy validation.
+	config_load firewall
+	rc01_lan_zone() {
+		local name
+		config_get name "$1" name
+		[ "$name" = lan ] || return 0
+		uci set "firewall.$1.forward=ACCEPT"
+		uci set "firewall.$1.masq=0"
+	}
+	config_foreach rc01_lan_zone zone
+	uci commit firewall
+fi
 
-# Installed for later use, with no unattended VPN/proxy startup.
+# Keep VPN and proxy startup opt-in even after restoring settings.
+uci -q batch <<'EOF'
+set tailscale.settings=settings
+set tailscale.settings.service_enabled='0'
+commit tailscale
+EOF
 for service in tailscale tailscale-settings; do
 	[ ! -x "/etc/init.d/$service" ] || "/etc/init.d/$service" disable
 done
 
-# honk (optional variant) and Nikki are mutually exclusive transparent proxies,
-# and this firmware does not take over traffic by default. The package's own
-# 90-honk-autostart runs after this script and keeps an enabled value that is
-# already set, so a fresh image leaves honk disabled until the user turns it on.
+# 90-honk-autostart preserves an explicit enabled value.
 if [ -e /etc/config/honk ]; then
 	uci -q set honk.config.enabled='0'
 	uci -q commit honk

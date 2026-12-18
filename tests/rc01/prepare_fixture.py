@@ -73,7 +73,7 @@ def make_feed(project, name, files):
 
 def make_project(work, defconfig=""):
     project = Path(work) / "project"
-    for directory in ("scripts", "config/rc01/files/etc/board.d", "config/rc01/files/etc/uci-defaults",
+    for directory in ("scripts", "config/rc01/files/etc/uci-defaults",
                       "defconfig", "test-bin"):
         (project / directory).mkdir(parents=True, exist_ok=True)
     for name in ("prepare-rc01.sh", "rc01-layout.py", "rc01-go-bootstrap.py", "validate-rc01-go-version.py"):
@@ -84,8 +84,7 @@ def make_project(work, defconfig=""):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, target)
     shutil.copytree(PATCHES, project / "config/rc01/patches")
-    for name in ("board.d/99-rc01-wireless", "uci-defaults/89-rc01-bypass"):
-        (project / "config/rc01/files/etc" / name).write_text("fixture\n")
+    (project / "config/rc01/files/etc/uci-defaults/89-rc01-bypass").write_text("fixture\n")
     (project / "defconfig/qualcommbe-rc01.config").write_text(defconfig)
 
     patch = lambda relative: (PATCHES / relative).read_text()

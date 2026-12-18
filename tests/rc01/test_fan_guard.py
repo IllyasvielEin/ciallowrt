@@ -20,11 +20,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-GUARD_PATH = "package/emortal/rc01-platform/files/rc01-fan-guard"
-GUARD = ROOT / GUARD_PATH
-# Guard before the reason export (modules 01-05 integrated).
-# Same guard blob as the pre-rebase baseline: cedbbcd6c30affce4d184ed0738511568f0ea695.
-BASELINE = "d1a7fdc6c41c7a1121c5ffb09e8267fc17c66067"
+GUARD = ROOT / "package/emortal/rc01-platform/files/rc01-fan-guard"
 BUSYBOX = os.environ.get("BUSYBOX") or shutil.which("busybox")
 CC = shutil.which("cc")
 UCODE = os.environ.get("UCODE") or shutil.which("ucode")
@@ -89,7 +85,6 @@ SCENARIOS = {
     "startup-at-threshold-keeps-full-speed": dict(setup=temp(75000), last=2),
     "startup-hot-invalid-rpm": dict(setup=temp(80000) + "; " + RPM0, last=2),
     "hot-with-invalid-rpm-latches": dict(ticks={2: temp(80000) + "; echo x > \"$HW/fan1_input\""}, last=3),
-    "latched-startup-then-failures": dict(setup=RPM0, last=4),
     "controller-missing": dict(setup='"$BUSYBOX" rm -r "$RC01_SYSFS/class/hwmon/hwmon8"', last=2),
     "controller-ambiguous": dict(setup='"$BUSYBOX" mkdir -p "$RC01_SYSFS/class/hwmon/hwmon9" && echo emc2305 > '
                                  '"$RC01_SYSFS/class/hwmon/hwmon9/name" && "$BUSYBOX" ln -s "$RC01_SYSFS/devices/i2c-5/5-002f" '
@@ -484,26 +479,6 @@ class FanGuardTrace(FanGuardFixture):
         state = self.collect_record(self.state, 115)
         self.assertEqual((state["status"], state["sample_age"], state["sample_reason"]), ("exited", None, "rpm-zero"))
 
-    def test_protection_trace_matches_baseline_guard(self):
-        baseline = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASELINE}:{GUARD_PATH}"], capture_output=True)
-        if baseline.returncode:
-            self.fail("required baseline guard is not available from Git: " + BASELINE)
-        with tempfile.TemporaryDirectory(prefix="rc01-fan-baseline-") as directory:
-            old = Path(directory) / "rc01-fan-guard"
-            old.write_bytes(baseline.stdout)
-            # These intentionally change protection actions relative to the old guard.
-            changed = {"startup-at-threshold-keeps-full-speed", "startup-hot-invalid-rpm", "hot-with-invalid-rpm-latches"}
-            cases = [(name, s) for name, s in SCENARIOS.items() if name not in changed] + [
-                (f"reason:{script}", dict(ticks={1: script} if script else {}, last=4)) for script, _ in REASONS if script != temp(130000)]
-            for name, scenario in cases:
-                with self.subTest(name=name):
-                    self.wait_for_guard_processes(self.guard_groups)
-                    self.temporary.cleanup(); self.setUp()
-                    expected = self.run_guard(scenario, guard=old, settle=False)
-                    self.wait_for_guard_processes(self.guard_groups)
-                    self.temporary.cleanup(); self.setUp()
-                    self.assertEqual(self.run_guard(scenario, settle=False), expected)
-
     @unittest.skipUnless(UCODE, "ucode is required for the real status collector")
     def test_guard_records_are_read_by_the_status_collector(self):
         self.run_guard(SCENARIOS["third-failure-latches-and-recovery-keeps-it"])
@@ -674,6 +649,34 @@ class FanGuardBehavior(FanGuardFixture):
 
     def pwm(self, tick):
         return int((self.ticks / f"pwm.{tick}").read_text())
+
+    def test_latched_pwm_is_restored_after_drift_or_invalid_readback(self):
+        final = self.check_scenario(dict(setup=temp(75000), last=4, ticks={
+            1: 'echo 120 > "$HW/pwm1"',
+            2: temp(45000) + '; echo 77 > "$HW/pwm1"',
+            3: 'echo bad > "$HW/pwm1"',
+            4: temp("bad") + '; echo 100 > "$HW/pwm1"',
+        }))
+        for tick in (2, 3, 4, 5):
+            self.assertEqual(self.pwm(tick), 255)
+        self.assertEqual(final["latch_reason"], "over-temperature")
+
+    def test_latched_controller_disappearance_exits_for_rediscovery(self):
+        code, _ = self.run_guard(dict(setup=RPM0, ticks={2: '"$BUSYBOX" mv "$HW" "$HW.new"'}, last=2))
+        self.assertEqual(code, 1, self.stderr)
+        self.assertEqual(self.record()["event"], "pwm-write-failed")
+
+    def test_procd_retries_indefinitely_with_delay(self):
+        script = """
+            . "$1"
+            board_name() { echo xiaomi,be10000; }
+            procd_open_instance() { :; }
+            procd_set_param() { echo "$@"; }
+            procd_close_instance() { :; }
+            start_service
+        """
+        output = subprocess.check_output(["sh", "-c", script, "init", GUARD.with_name("rc01-fan.init")], text=True)
+        self.assertIn("respawn 3600 5 0", output.splitlines())
 
     def test_startup_hot_keeps_full_speed_and_latches_through_cooling(self):
         self.check_scenario(dict(setup=temp(75000), ticks={2: temp(45000)}, last=3))

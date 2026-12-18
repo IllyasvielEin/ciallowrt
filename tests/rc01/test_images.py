@@ -144,7 +144,8 @@ class Images(unittest.TestCase):
         return self.compile(source + extra, "fit").read_bytes()
 
     def test_aliases_boot_same_payload(self):
-        result = images.verify_fit(self.fit())
+        result, tree = images.verify_fit(self.fit())
+        self.assertIn("xiaomi,be10000", tree.strings("/", "compatible"))
         self.assertEqual(result["fit_configs"], list(images.CONFIGS))
 
     def test_fan_pwm_modes_references_and_cells_are_validated(self):
@@ -162,7 +163,7 @@ class Images(unittest.TestCase):
             with self.subTest(label=label):
                 blob = self.compile(DTB_SOURCE.replace(valid, value), label).read_bytes()
                 with self.assertRaises(images.VerificationError):
-                    images.verify_thermal_dtb(blob)
+                    images.verify_thermal_dtb(images.Fdt(blob))
 
     def test_fan_controller_and_bus_must_be_available(self):
         variants = [
@@ -181,12 +182,13 @@ class Images(unittest.TestCase):
             with self.subTest(index=index):
                 blob = self.compile(source, f"fan-device-{index}").read_bytes()
                 with self.assertRaises(images.VerificationError):
-                    images.verify_thermal_dtb(blob)
+                    images.verify_thermal_dtb(images.Fdt(blob))
 
     def test_three_ds_rings_have_matching_irqs(self):
         blob = self.compile(DTB_SOURCE, "ppe-valid").read_bytes()
-        images.verify_ppe_dtb(blob)
-        self.assertEqual(images.verify_fit(self.fit())["ppe_ds_irq_rings"], 3)
+        images.verify_ppe_dtb(images.Fdt(blob))
+        result, _ = images.verify_fit(self.fit())
+        self.assertEqual(result["ppe_ds_irq_rings"], 3)
 
     def test_missing_invalid_or_disabled_ds_irq_resources_are_rejected(self):
         variants = {
@@ -203,7 +205,7 @@ class Images(unittest.TestCase):
             with self.subTest(name=name):
                 blob = self.compile(source, name).read_bytes()
                 with self.assertRaises(images.VerificationError):
-                    images.verify_ppe_dtb(blob)
+                    images.verify_ppe_dtb(images.Fdt(blob))
 
     def test_c4_only_is_rejected(self):
         with self.assertRaisesRegex(images.VerificationError, "config@al02-c6"):

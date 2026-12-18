@@ -7,8 +7,8 @@ RAMFS_COPY_DATA='/etc/fw_env.config /var/lock/fw_printenv.lock /tmp/sysinfo/boar
 platform_check_image() {
 	case "$(board_name)" in
 	xiaomi,be10000)
-		rc01_check_image "$1"
-		return $?
+		rc01_check_image "$1" || return 74
+		return 0
 		;;
 	linksys,ln6001)
 		ln6001_preflight "$1" || {

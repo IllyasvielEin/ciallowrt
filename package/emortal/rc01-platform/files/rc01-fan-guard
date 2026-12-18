@@ -37,13 +37,22 @@ rc01_fan_pwm() {
 		printf '%s\n' "$1" > "$RC01_FAN_HWMON/pwm1"
 }
 
+# Even a failed sensor sample must not leave a latched fan below full speed.
+rc01_fan_hold_latch() {
+	[ "$RC01_FAN_PWM" = 255 ] || rc01_fan_pwm 255 || {
+		RC01_FAN_EVENT=pwm-write-failed
+		return 1
+	}
+}
+
 rc01_fan_uint() {
 	case "$1" in ''|*[!0-9]*) return 1 ;; esac
 }
 
 rc01_fan_sample() {
-	local node type temp rpm pwm fault have_sensor=0
+	local node type temp rpm fault have_sensor=0
 	RC01_FAN_TEMP=0
+	RC01_FAN_PWM=
 	for node in "$RC01_SYSFS"/class/thermal/thermal_zone*; do
 		[ -r "$node/type" ] || continue
 		read -r type < "$node/type"
@@ -56,10 +65,10 @@ rc01_fan_sample() {
 	done
 	[ "$have_sensor" -eq 1 ] || { RC01_FAN_REASON=sensor-missing; return 1; }
 	rpm="$(cat "$RC01_FAN_HWMON/fan1_input" 2>/dev/null)"
-	pwm="$(cat "$RC01_FAN_HWMON/pwm1" 2>/dev/null)"
+	RC01_FAN_PWM="$(cat "$RC01_FAN_HWMON/pwm1" 2>/dev/null)" || RC01_FAN_PWM=
 	rc01_fan_uint "$rpm" || { RC01_FAN_REASON=rpm-invalid; return 1; }
-	rc01_fan_uint "$pwm" || { RC01_FAN_REASON=pwm-invalid; return 1; }
-	[ "$pwm" -ge "$RC01_MIN_PWM" ] && [ "$pwm" -le 255 ] || { RC01_FAN_REASON=pwm-out-of-range; return 1; }
+	rc01_fan_uint "$RC01_FAN_PWM" || { RC01_FAN_REASON=pwm-invalid; return 1; }
+	[ "$RC01_FAN_PWM" -ge "$RC01_MIN_PWM" ] && [ "$RC01_FAN_PWM" -le 255 ] || { RC01_FAN_REASON=pwm-out-of-range; return 1; }
 	if [ -r "$RC01_FAN_HWMON/fan1_fault" ]; then
 		fault="$(cat "$RC01_FAN_HWMON/fan1_fault" 2>/dev/null)"
 		[ "$fault" = 0 ] || { RC01_FAN_REASON=fault; return 1; }
@@ -149,6 +158,7 @@ rc01_fan_main() {
 		fi
 		logger -p daemon.err -t rc01-fan 'Startup health check failed; full-speed floor latched'
 	fi
+	[ "$latched" -eq 0 ] || rc01_fan_hold_latch || return 1
 	rc01_fan_report monitoring 1
 	RC01_FAN_EVENT=sample
 	while sleep 2; do
@@ -160,16 +170,16 @@ rc01_fan_main() {
 		RC01_FAN_SAMPLE_PENDING=1
 		# A valid temperature still protects us when RPM/PWM/fault is bad.
 		# Keep the first latch until restart; temperature wins on this sample.
-		if [ "$latched" -eq 0 ]; then
-			if [ "$RC01_FAN_TEMP" -ge 75000 ]; then
-				latched=1 RC01_FAN_LATCH=over-temperature
-				rc01_fan_pwm 255 || { RC01_FAN_EVENT=pwm-write-failed; return 1; }
-				logger -p daemon.err -t rc01-fan 'Temperature exceeds 75 C; full-speed floor latched'
-			elif [ "$failures" -ge 3 ]; then
-				latched=1 RC01_FAN_LATCH="consecutive-failures:$RC01_FAN_REASON"
-				rc01_fan_pwm 255 || { RC01_FAN_EVENT=pwm-write-failed; return 1; }
-				logger -p daemon.err -t rc01-fan 'Fan or thermal readings failed; full-speed floor latched'
-			fi
+		if [ "$latched" -eq 1 ]; then
+			rc01_fan_hold_latch || return 1
+		elif [ "$RC01_FAN_TEMP" -ge 75000 ]; then
+			latched=1 RC01_FAN_LATCH=over-temperature
+			rc01_fan_pwm 255 || { RC01_FAN_EVENT=pwm-write-failed; return 1; }
+			logger -p daemon.err -t rc01-fan 'Temperature exceeds 75 C; full-speed floor latched'
+		elif [ "$failures" -ge 3 ]; then
+			latched=1 RC01_FAN_LATCH="consecutive-failures:$RC01_FAN_REASON"
+			rc01_fan_pwm 255 || { RC01_FAN_EVENT=pwm-write-failed; return 1; }
+			logger -p daemon.err -t rc01-fan 'Fan or thermal readings failed; full-speed floor latched'
 		fi
 		rc01_fan_report monitoring 1
 	done

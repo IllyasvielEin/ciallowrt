@@ -892,9 +892,10 @@ class Dtb(unittest.TestCase):
         return result.stdout
 
     def test_final_dtb_wiring(self):
-        result = self.images.verify_platform_dtb(self.path.read_bytes())
+        tree = self.images.Fdt(self.path.read_bytes())
+        result = self.images.verify_platform_dtb(tree)
         self.assertIn("red ch3, green ch2, blue ch1", result["rgb"])
-        self.images.verify_thermal_dtb(self.path.read_bytes())
+        self.images.verify_thermal_dtb(tree)
 
     def test_checker_rejects_wrong_wiring(self):
         pwm = re.search(r"pwm@1941010 \{.*?\n\t\t\};", self.source, re.S).group(0)
@@ -915,7 +916,7 @@ class Dtb(unittest.TestCase):
             with self.subTest(name):
                 self.assertTrue(source != self.source, f"fault injection did not change DTB source: {name}")
                 with self.assertRaisesRegex(self.images.VerificationError, r"(?i)pwm|RGB|gpio31-33"):
-                    self.images.verify_platform_dtb(self.recompile(source))
+                    self.images.verify_platform_dtb(self.images.Fdt(self.recompile(source)))
 
 
 if __name__ == "__main__":

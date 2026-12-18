@@ -146,8 +146,7 @@ def verify_enabled_path(tree: Fdt, node: str) -> None:
                 f"device path is disabled: {parent}")
 
 
-def verify_ppe_dtb(blob: bytes) -> None:
-    tree = Fdt(blob)
+def verify_ppe_dtb(tree: Fdt) -> None:
     devices = [node for node, props in tree.nodes.items()
                if "compatible" in props and "qcom,ipq9574-ppe" in tree.strings(node, "compatible")]
     require(len(devices) == 1, "expected one IPQ9574 PPE controller")
@@ -166,8 +165,7 @@ def verify_ppe_dtb(blob: bytes) -> None:
     verify_enabled_path(tree, edma)
 
 
-def verify_thermal_dtb(blob: bytes) -> None:
-    tree = Fdt(blob)
+def verify_thermal_dtb(tree: Fdt) -> None:
     require("xiaomi,be10000" in tree.strings("/", "compatible"), "DTB is not RC01")
     controllers = [node for node, props in tree.nodes.items()
                    if "compatible" in props and "microchip,emc2301" in tree.strings(node, "compatible")]
@@ -249,12 +247,13 @@ def verify_kernel_memory(tree: Fdt, load: int, size: int) -> None:
                 f"kernel footprint overlaps reserved memory: {node}")
 
 
-def verify_platform_dtb(blob: bytes) -> dict:
+def verify_platform_dtb(tree: Fdt) -> dict:
     """Check final compiled RC01 wiring, references and allocation policy."""
-    tree = Fdt(blob)
     require("xiaomi,be10000" in tree.strings("/", "compatible"), "DTB is not RC01")
     args = " ".join(tree.nodes.get("/chosen", {}).get(key, b"").decode().rstrip("\0")
                     for key in ("bootargs", "bootargs-append"))
+    require([arg for arg in args.split() if arg.startswith("root=")] == ["root=/dev/ubiblock0_1"],
+            "RC01 must boot from UBI0 rootfs volume 1")
     require([arg for arg in args.split() if arg.startswith("cma=")] == ["cma=320M"],
             "RC01 must request cma=320M")
     regions = reserved_regions(tree)
@@ -395,7 +394,7 @@ def verify_platform_dtb(blob: bytes) -> dict:
             "reserved_regions": [{"node": n, "address": hex(a), "bytes": s} for n, a, s in regions]}
 
 
-def verify_fit(blob: bytes) -> dict:
+def verify_fit(blob: bytes) -> tuple[dict, Fdt]:
     fit = Fdt(blob)
     require(fit.string("/configurations", "default") == CONFIGS[0], "FIT default must be C4")
     configs = [node for node in fit.nodes if node.startswith("/configurations/") and
@@ -423,11 +422,12 @@ def verify_fit(blob: bytes) -> dict:
     require(len(load) == 1 and entry == load, "unexpected kernel entry")
     require(load[0] >= 0x40000000 and (load[0] - text_offset) % 0x200000 == 0, "ARM64 alignment mismatch")
     require(image_size >= len(image), "kernel footprint is smaller than Image")
-    verify_kernel_memory(Fdt(dtb), load[0], image_size)
-    verify_thermal_dtb(dtb)
-    verify_ppe_dtb(dtb)
+    tree = Fdt(dtb)
+    verify_kernel_memory(tree, load[0], image_size)
+    verify_thermal_dtb(tree)
+    verify_ppe_dtb(tree)
     return {"fit_configs": list(CONFIGS), "load_address": hex(load[0]), "kernel_memory_bytes": image_size,
-            "ppe_ds_irq_rings": 3}
+            "ppe_ds_irq_rings": 3}, tree
 
 
 def image_budget(kernel: bytes, root: bytes) -> dict:
@@ -552,10 +552,11 @@ def main() -> None:
     upgrades = list(args.target_dir.glob("*xiaomi_be10000-squashfs-sysupgrade.bin"))
     require(len(factories) == len(upgrades) == 1, "expected exactly one RC01 factory and sysupgrade image")
     kernel, root = read_sysupgrade(upgrades[0])
-    result = verify_fit(kernel) | image_budget(kernel, root) | verify_factory(factories[0], kernel, root) | verify_runtime_payload(root)
-    fit = Fdt(kernel)
-    ref = fit.string("/configurations/" + CONFIGS[0], "fdt")
-    result.update(verify_platform_dtb(fit.prop("/images/" + ref, "data")))
+    result, tree = verify_fit(kernel)
+    result.update(verify_platform_dtb(tree))
+    result.update(image_budget(kernel, root))
+    result.update(verify_factory(factories[0], kernel, root))
+    result.update(verify_runtime_payload(root))
     result["physical_acceptance"] = "not-performed"
     print(json.dumps(result, indent=2))
 

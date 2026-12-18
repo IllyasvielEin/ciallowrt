@@ -179,7 +179,16 @@ class Runtime(unittest.TestCase):
         self.layout(); self.write("sys/class/ubi/ubi0_1/name", "ubootenv")
         self.assertNotEqual(self.preflight().returncode, 0)
 
-    def upgrade_image(self, kernel_names=("sysupgrade-xiaomi_be10000/kernel",)):
+    def test_platform_image_failure_is_not_forceable(self):
+        platform = ROOT / "target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh"
+        for status, expected in ((0, 0), (1, 74)):
+            with self.subTest(status=status):
+                command = f'board_name() {{ echo xiaomi,be10000; }}; rc01_check_image() {{ return {status}; }};'
+                result = self.shell(platform, command + " platform_check_image image.bin")
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def upgrade_image(self, kernel_names=("sysupgrade-xiaomi_be10000/kernel",),
+                      directories=("sysupgrade-xiaomi_be10000/",)):
         self.layout()
         source = self.write("image.dts", '''/dts-v1/;
 / {
@@ -193,6 +202,10 @@ class Runtime(unittest.TestCase):
                        check=True, capture_output=True)
         image = self.work / "sysupgrade.bin"
         with tarfile.open(image, "w", format=tarfile.USTAR_FORMAT) as archive:
+            for name in directories:
+                member = tarfile.TarInfo(name)
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
             entries = [(name, fit.read_bytes()) for name in kernel_names]
             entries.append(("sysupgrade-xiaomi_be10000/root", b"hsqs" + b"x" * 4092))
             for name, data in entries:
@@ -211,6 +224,16 @@ class Runtime(unittest.TestCase):
         return subprocess.run([BUSYBOX, "ash", "-c", command],
             env=self.env | {"PATH": str(tools) + os.pathsep + os.environ["PATH"]},
             capture_output=True, text=True)
+
+    @unittest.skipUnless(BUSYBOX and DTC and FDTGET, "BusyBox, dtc and fdtget required for upgrade checks")
+    def test_busybox_requires_one_directory_matching_the_kernel(self):
+        valid = "sysupgrade-xiaomi_be10000/"
+        for directories in ((), ("sysupgrade-other/",), ("sysupgrade-other/", valid),
+                            (valid, valid), (valid, valid + "nested/")):
+            with self.subTest(directories=directories):
+                result = self.upgrade_image(directories=directories)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("sysupgrade directory", result.stderr)
 
     @unittest.skipUnless(BUSYBOX and DTC and FDTGET, "BusyBox, dtc and fdtget required for upgrade checks")
     def test_busybox_accepts_the_shipped_image_preflight(self):

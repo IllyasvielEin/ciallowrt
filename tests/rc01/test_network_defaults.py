@@ -10,30 +10,34 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "config/rc01/files/etc/uci-defaults/89-rc01-bypass"
 STUBS = r'''board_name() { printf '%s\n' "$RC01_TEST_BOARD"; }
 config_load() { :; }
-config_foreach() { :; }
+config_foreach() { "$1" lan; }
+config_get() { name=lan; }
 uci() {
-    case "$1:$2" in
-        -q:batch) cat ;;
-        -q:get)
-            case "$3" in
-                network.lan.proto) printf '%s\n' "${RC01_TEST_LAN_PROTO:-}" ;;
-                network.lan.ipaddr) printf '%s\n' "${RC01_TEST_LAN_IPADDR:-}" ;;
-                network.lan.gateway) printf '%s\n' "${RC01_TEST_LAN_GATEWAY:-}" ;;
-            esac
-            ;;
-        *) : ;;
+    case "$1" in
+        -q) shift ;;
+    esac
+    case "$1" in
+        batch) cat ;;
+        set|commit) echo "$@" ;;
     esac
 }
 '''
 
 
 class DHCPDefaultsTests(unittest.TestCase):
-    def run_defaults(self, board="xiaomi,be10000", lan_proto="", lan_ipaddr="", lan_gateway=""):
+    def run_defaults(self, board="xiaomi,be10000", restore=None):
         source = SOURCE.read_text()
         self.assertEqual(source.count(". /lib/functions.sh"), 1)
         source = source.replace(". /lib/functions.sh", STUBS)
         with tempfile.TemporaryDirectory(prefix="rc01-first-boot-") as temporary:
             work = Path(temporary)
+            for marker in ("/sysupgrade.tgz", "/tmp/sysupgrade.tar"):
+                path = work / Path(marker).name
+                source = source.replace(marker, str(path))
+                if marker == restore:
+                    path.touch()
+            (work / "honk").touch()
+            source = source.replace("/etc/config/honk", str(work / "honk"))
             log = work / "service-calls"
             for name in ("tailscale", "tailscale-settings"):
                 service = work / name
@@ -45,9 +49,6 @@ class DHCPDefaultsTests(unittest.TestCase):
                 os.environ,
                 RC01_TEST_BOARD=board,
                 RC01_TEST_SERVICE_LOG=str(log),
-                RC01_TEST_LAN_PROTO=lan_proto,
-                RC01_TEST_LAN_IPADDR=lan_ipaddr,
-                RC01_TEST_LAN_GATEWAY=lan_gateway,
             )
             result = subprocess.run(["sh"], input=source, text=True,
                                     capture_output=True, env=env)
@@ -74,7 +75,7 @@ class DHCPDefaultsTests(unittest.TestCase):
 
     def test_dhcp_client_replaces_factory_static_address_without_gateway(self):
         state = self.apply_writes(
-            self.run_defaults(lan_proto="static", lan_ipaddr="192.168.1.1"),
+            self.run_defaults(),
             {
                 "network.lan.proto": "static",
                 "network.lan.ipaddr": "192.168.1.1",
@@ -87,29 +88,31 @@ class DHCPDefaultsTests(unittest.TestCase):
         self.assertEqual(state["system.@system[0].hostname"], "RC01")
         for option in ("ipaddr", "netmask", "gateway", "dns"):
             self.assertNotIn(f"network.lan.{option}", state)
+        self.assertEqual(state["network.lan.delegate"], "0")
+        self.assertEqual(state["firewall.lan.forward"], "ACCEPT")
+        self.assertEqual(state["firewall.lan.masq"], "0")
 
-    def test_configured_static_bypass_lan_is_preserved_across_sysupgrade(self):
-        state = self.apply_writes(
-            self.run_defaults(
-                lan_proto="static",
-                lan_ipaddr="192.168.50.3",
-                lan_gateway="192.168.50.1",
-            ),
-            {
-                "network.lan.proto": "static",
-                "network.lan.ipaddr": "192.168.50.3",
-                "network.lan.netmask": "255.255.255.0",
-                "network.lan.gateway": "192.168.50.1",
-                "network.lan.dns": ["192.168.50.1"],
-            },
-        )
-        self.assertEqual(state["network.lan.proto"], "static")
-        self.assertEqual(state["network.lan.ipaddr"], "192.168.50.3")
-        self.assertEqual(state["network.lan.netmask"], "255.255.255.0")
-        self.assertEqual(state["network.lan.gateway"], "192.168.50.1")
-        self.assertEqual(state["network.lan.dns"], ["192.168.50.1"])
-        self.assertEqual(state["network.lan.device"], "br-lan")
-        self.assertEqual(state["network.lan.hostname"], "RC01")
+    def test_restore_only_disables_honk_and_tailscale(self):
+        for marker in ("/sysupgrade.tgz", "/tmp/sysupgrade.tar"):
+            with self.subTest(marker=marker):
+                writes = self.apply_writes(self.run_defaults(restore=marker), {})
+                self.assertEqual(writes, {"honk.config.enabled": "0", "tailscale.settings": "settings",
+                                          "tailscale.settings.service_enabled": "0"})
+                self.assertEqual(self.service_calls, ["tailscale disable", "tailscale-settings disable"])
+
+    def test_restore_preserves_user_lan_and_services(self):
+        for lan in ({"proto": "static", "ipaddr": "192.168.50.3", "gateway": "192.168.50.1"},
+                    {"proto": "static", "ipaddr": "192.168.50.3"},
+                    {"proto": "static", "ipaddr": "192.168.1.1", "gateway": "192.168.1.254"},
+                    {"proto": "dhcp", "hostname": "client", "peerdns": "0", "dns": ["192.168.2.1"]}):
+            with self.subTest(lan=lan):
+                original = {"network.lan." + key: value for key, value in lan.items()}
+                original.update({"network.lan.device": "br-custom", "network.lan.delegate": "1",
+                                 "system.@system[0].hostname": "home", "network.wan.auto": "1",
+                                 "dhcp.lan.ignore": "0", "dhcp.@dnsmasq[0].min_cache_ttl": "60",
+                                 "uhttpd.main.redirect_https": "1", "firewall.lan.masq": "1"})
+                state = self.apply_writes(self.run_defaults(restore="/sysupgrade.tgz"), original.copy())
+                self.assertEqual({key: state.get(key) for key in original}, original)
 
     def test_dhcp_client_does_not_enable_lan_server_wan_or_router_tool(self):
         state = self.apply_writes(self.run_defaults(), {})
@@ -151,3 +154,4 @@ class DHCPDefaultsTests(unittest.TestCase):
 
     def test_other_board_receives_no_uci_writes(self):
         self.assertEqual(self.run_defaults("other,board"), "")
+        self.assertEqual(self.service_calls, [])

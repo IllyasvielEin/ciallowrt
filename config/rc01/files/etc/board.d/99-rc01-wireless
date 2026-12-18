@@ -1,9 +1,0 @@
-#!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-only
-. /lib/functions.sh
-. /lib/functions/uci-defaults.sh
-[ "$(board_name)" = xiaomi,be10000 ] || exit 0
-
-board_config_update
-ucidef_set_country US
-board_config_flush

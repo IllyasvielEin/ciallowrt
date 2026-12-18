@@ -69,6 +69,11 @@ class ShippedRuntime(unittest.TestCase):
             target = self.tree / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(source.read_bytes())
+        for name in ('usr/bin/honk-core', 'etc/config/honk', 'etc/uci-defaults/89-rc01-bypass',
+                     'etc/uci-defaults/90-honk-autostart'):
+            target = self.tree / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('fixture')
         rc_d = self.tree / 'etc/rc.d'
         rc_d.mkdir()
         (rc_d / 'S12rc01-pstore').symlink_to('../init.d/rc01-pstore')

@@ -74,7 +74,7 @@ done
 
 mkdir -p files
 cp -a config/rc01/files/. files/
-chmod 755 files/etc/board.d/99-rc01-wireless files/etc/uci-defaults/89-rc01-bypass
+chmod 755 files/etc/uci-defaults/89-rc01-bypass
 cp defconfig/qualcommbe-rc01.config .config
 # Select the bootstrap before defconfig and check the normalized result below.
 python3 -B scripts/rc01-go-bootstrap.py configure .config
