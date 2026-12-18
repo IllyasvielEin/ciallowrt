@@ -94,11 +94,13 @@ EOF
 		rc01_fail 'environment map must use offset 0, size 64 KiB, erase 128 KiB, range 2 sectors'
 		return 1
 	}
-	machid="$(FW_ENV_STRICT_CRC=1 fw_printenv -n machid 2>/dev/null)" || {
+	local env_dump
+	env_dump="$(FW_ENV_STRICT_CRC=1 fw_printenv 2>/dev/null)" || {
 		rc01_fail 'environment CRC/read failed; refusing defaults'; return 1
 	}
+	machid="$(printf '%s\n' "$env_dump" | sed -n 's/^machid=//p')"
 	case "$machid" in 8050301|0x8050301) ;; *) rc01_fail 'unexpected bootloader machid'; return 1 ;; esac
-	config="$(FW_ENV_STRICT_CRC=1 fw_printenv -n config_name 2>/dev/null || :)"
+	config="$(printf '%s\n' "$env_dump" | sed -n 's/^config_name=//p')"
 	case "$config" in
 		''|config@al02-c4|config@al02-c6) ;;
 		*) rc01_fail 'unsupported explicit bootloader config_name'; return 1 ;;
@@ -107,33 +109,41 @@ EOF
 
 rc01_check_image() (
 	local work directory config kernel_ref fdt_ref first_kernel= first_fdt=
-	local kernel_bytes root_bytes payload_pebs
+	local kernel_bytes root_bytes payload_pebs ref
 	rc01_check_layout || exit 1
 	command -v fdtget >/dev/null || { rc01_fail 'fdtget is required'; exit 1; }
 	work="$(mktemp -d /tmp/rc01-preflight.XXXXXX)" || exit 1
 	trap 'rm -rf "$work"' EXIT
 	trap 'exit 1' INT TERM
-	get_image "$1" | tar -tf - > "$work/members" || {
+	get_image "$1" | tar -tvf - > "$work/members" || {
 		rc01_fail 'not a readable sysupgrade tar'; exit 1
 	}
 	# Match the directory that nand_upgrade_tar selects from the first sysupgrade-*/ entry.
 	directory="$(awk '
-		/^sysupgrade-.*\/$/ { dir=$0; dirs++ }
-		/^sysupgrade-[^\/]+\/kernel$/ { kernel=$0; kernels++ }
+		{ type=substr($1,1,1); sub(/^([^[:space:]]+[[:space:]]+){5}/, "") }
+		type == "d" && /^sysupgrade-[^\/]+\/$/ { dir=$0; dirs++; next }
+		type == "-" { files[$0]++; next }
+		{ exit 1 }
 		END {
-			if (dirs != 1 || kernels != 1 || kernel != dir "kernel") exit 1
+			if (dirs != 1 || files[dir "kernel"] != 1 || files[dir "root"] != 1) exit 1
+			for (f in files)
+				if (files[f] != 1 || (f != dir "kernel" && f != dir "root" && f != dir "CONTROL")) exit 1
 			sub(/\/$/, "", dir); print dir
 		}' "$work/members")" || {
-		rc01_fail 'expected exactly one sysupgrade kernel in a single sysupgrade directory'; exit 1
+		rc01_fail 'unexpected members in sysupgrade directory'; exit 1
 	}
 	get_image "$1" | tar -xOf - "$directory/kernel" > "$work/kernel" || exit 1
 	kernel_bytes="$(wc -c < "$work/kernel")"
 	[ "$kernel_bytes" -gt 0 ] && [ "$kernel_bytes" -le 16777216 ] || {
 		rc01_fail 'unexpected FIT kernel size'; exit 1
 	}
+	[ "$(fdtget -t s "$work/kernel" /configurations default)" = config@al02-c4 ] || {
+		rc01_fail 'FIT default must be C4'; exit 1
+	}
 	for config in config@al02-c4 config@al02-c6; do
 		kernel_ref="$(fdtget -t s "$work/kernel" "/configurations/$config" kernel)" &&
-			fdt_ref="$(fdtget -t s "$work/kernel" "/configurations/$config" fdt)" || {
+			fdt_ref="$(fdtget -t s "$work/kernel" "/configurations/$config" fdt)" &&
+			[ -n "$kernel_ref" ] && [ -n "$fdt_ref" ] || {
 			rc01_fail 'image must provide both C4 and C6 FIT configurations'; exit 1
 		}
 		if [ -n "$first_kernel" ]; then
@@ -143,12 +153,21 @@ rc01_check_image() (
 		fi
 		first_kernel="$kernel_ref"; first_fdt="$fdt_ref"
 	done
+	for ref in "$kernel_ref" "$fdt_ref"; do
+		fdtget -p "$work/kernel" "/images/$ref" | grep -qx data || {
+			rc01_fail 'missing FIT payload data'; exit 1
+		}
+	done
 	get_image "$1" | tar -xOf - "$directory/root" > "$work/root" || exit 1
 	[ "$(head -c 4 "$work/root")" = hsqs ] || {
 		rc01_fail 'expected a SquashFS rootfs'; exit 1
 	}
 	root_bytes="$(wc -c < "$work/root")"
-	[ "$root_bytes" -gt 0 ] || { rc01_fail 'missing rootfs payload'; exit 1; }
+	# SquashFS bytes_used is a little-endian u64. RC01 is little-endian.
+	set -- $(hexdump -v -s 40 -n 8 -e '2/4 "%u "' "$work/root")
+	[ "$#" = 2 ] && [ "$2" = 0 ] && [ "$1" -ge 96 ] && [ "$1" -le "$root_bytes" ] || {
+		rc01_fail 'invalid SquashFS bytes_used'; exit 1
+	}
 	# Reserve whole-NAND bad-block capacity, UBI overhead and writable data.
 	payload_pebs=$(( (kernel_bytes + RC01_LEB_BYTES - 1) / RC01_LEB_BYTES + (root_bytes + RC01_LEB_BYTES - 1) / RC01_LEB_BYTES ))
 	[ $((payload_pebs + RC01_RESERVE_PEBS + (RC01_MIN_DATA_BYTES + RC01_LEB_BYTES - 1) / RC01_LEB_BYTES)) -le "$RC01_ROOTFS_PEBS" ] || {

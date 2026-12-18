@@ -1,11 +1,11 @@
 """Exercise read-only preflight and fan fault handling against fake sysfs."""
 from pathlib import Path
 import os
-import io
+import struct
 import json
 import shlex
 import shutil
-import tarfile
+from test_images import MEMBERS, TAR_CASES, rootfs, write_upgrade
 import subprocess
 import tempfile
 import unittest
@@ -85,11 +85,21 @@ class Runtime(unittest.TestCase):
         self.write("fw_env.config", "/dev/mtd12 0x0 0x10000 0x20000 2")
 
     def preflight(self, crc=True, shell=None):
-        mock = '''fw_printenv() {
-            [ "$FW_ENV_STRICT_CRC" = 1 ] || return 1
-            case "$2" in machid) printf '8050301\\n';; config_name) return 1;; esac
-        }; ''' if crc else 'fw_printenv() { return 1; }; '
+        mock = """fw_printenv() {
+            [ "$FW_ENV_STRICT_CRC" = 1 ] && [ "$#" = 0 ] || return 1
+            echo machid="${MACHID:-8050301}"
+            echo "$EXTRA_ENV"
+        }; """ if crc else 'fw_printenv() { echo machid=8050301; return 1; }; '
         return self.shell("rc01.sh", mock + "rc01_check_layout", shell=shell)
+
+    def test_bootloader_environment(self):
+        self.layout()
+        for value, ok in (("config_name=config@al02-c6", True), ("config_name=bad", False),
+                          ("config_name=config@al02-c4=bad", False), ("other=config_name=bad", True)):
+            self.env["EXTRA_ENV"] = value
+            self.assertEqual(self.preflight().returncode == 0, ok)
+        self.env["MACHID"] = "bad"
+        self.assertIn("unexpected bootloader machid", self.preflight().stderr)
 
     def test_fan_discovery_does_not_depend_on_bus_or_hwmon_number(self):
         self.fan()
@@ -187,69 +197,104 @@ class Runtime(unittest.TestCase):
                 result = self.shell(platform, command + " platform_check_image image.bin")
                 self.assertEqual(result.returncode, expected, result.stderr)
 
-    def upgrade_image(self, kernel_names=("sysupgrade-xiaomi_be10000/kernel",),
-                      directories=("sysupgrade-xiaomi_be10000/",)):
+    def test_platform_aborts_before_nand_on_layout_failure(self):
+        platform = ROOT / "target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh"
+        for status, expected in ((1, "failed"), (0, "nand")):
+            result = self.shell(platform, f"""
+                board_name() {{ echo xiaomi,be10000; }}
+                rc01_check_layout() {{ return {status}; }}
+                nand_do_upgrade_failed() {{ echo failed; }}
+                nand_do_upgrade() {{ echo nand; }}
+                platform_do_upgrade image
+                echo completed
+            """)
+            self.assertEqual((result.returncode, result.stdout.strip()), (1, expected))
+
+    @unittest.skipUnless(BUSYBOX, "BusyBox ash required")
+    def test_nand_pipeline_failures_never_report_success(self):
+        nand = ROOT / "package/base-files/files/lib/upgrade/nand.sh"
+        script = nand.read_text().replace(". /lib/functions.sh", "")
+        image = self.work / "upgrade.tar"
+        write_upgrade(image, MEMBERS, b"fit", rootfs())
+        for failure, expected in (("rootfs", ["rootfs", "failed"]), ("kernel", ["rootfs", "kernel", "failed"]),
+                                  ("extract", ["rootfs", "failed"]), ("none", ["rootfs", "kernel", "success"])):
+            with self.subTest(failure=failure):
+                result = subprocess.run([BUSYBOX, "ash", "-c", script + """
+                    sync() { :; }
+                    identify_if_gzip() { :; }
+                    identify() { echo tar; }
+                    identify_tar() { echo squashfs; }
+                    find_mtd_index() { :; }
+                    nand_find_ubi() { echo ubi0; }
+                    nand_find_volume() { echo "$2"; }
+                    nand_upgrade_prepare_ubi() { writing=1; }
+                    tar() {
+                        "$BUSYBOX" tar "$@" || return 1
+                        [ "$writing:$FAIL" != 1:extract ]
+                    }
+                    ubiupdatevol() {
+                        cat >/dev/null
+                        echo "${1#/dev/}"
+                        [ "$1" != "/dev/$FAIL" ]
+                    }
+                    nand_do_upgrade_success() { echo success; exit 0; }
+                    nand_do_upgrade_failed() { echo failed; exit 1; }
+                    nand_do_upgrade "$1"
+                """, "ash", str(image)], capture_output=True, text=True,
+                    env=self.env | {"BUSYBOX": BUSYBOX, "FAIL": failure})
+                self.assertEqual(result.stdout.splitlines()[1:], expected, result.stderr)
+                self.assertEqual(result.returncode, int(failure != "none"))
+
+    def upgrade_image(self, members=MEMBERS, replace=None, used=4096):
         self.layout()
-        source = self.write("image.dts", '''/dts-v1/;
+        dts = """/dts-v1/;
 / {
+    images { kernel-1 { data = <1>; }; fdt-1 { data = <2>; }; };
     configurations {
+        default = "config@al02-c4";
         config@al02-c4 { kernel = "kernel-1"; fdt = "fdt-1"; };
         config@al02-c6 { kernel = "kernel-1"; fdt = "fdt-1"; };
     };
-};''')
+};"""
+        source = self.write("image.dts", dts.replace(*replace) if replace else dts)
         fit = self.work / "kernel.fit"
         subprocess.run([DTC, "-I", "dts", "-O", "dtb", "-o", str(fit), str(source)],
                        check=True, capture_output=True)
         image = self.work / "sysupgrade.bin"
-        with tarfile.open(image, "w", format=tarfile.USTAR_FORMAT) as archive:
-            for name in directories:
-                member = tarfile.TarInfo(name)
-                member.type = tarfile.DIRTYPE
-                archive.addfile(member)
-            entries = [(name, fit.read_bytes()) for name in kernel_names]
-            entries.append(("sysupgrade-xiaomi_be10000/root", b"hsqs" + b"x" * 4092))
-            for name, data in entries:
-                member = tarfile.TarInfo(name)
-                member.size = len(data)
-                archive.addfile(member, io.BytesIO(data))
+        root = bytearray(rootfs())
+        struct.pack_into("<Q", root, 40, used)
+        write_upgrade(image, members, fit.read_bytes(), root)
         tools = self.work / "tools"
         tools.mkdir(exist_ok=True)
-        for applet in ("awk", "tar"):
+        for applet in ("awk", "tar", "hexdump"):
             wrapper = tools / applet
             wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(BUSYBOX) + " " + applet + ' "$@"\n')
             wrapper.chmod(0o755)
         command = '. ' + shlex.quote(str(FILES / "rc01.sh")) + '; get_image() { cat "$1"; };'
-        command += ' fw_printenv() { [ "$FW_ENV_STRICT_CRC" = 1 ] || return 1; case "$2" in machid) echo 8050301;; config_name) return 1;; esac; };'
+        command += ' fw_printenv() { [ "$FW_ENV_STRICT_CRC" = 1 ] || return 1; [ "$#" = 0 ] && echo machid=8050301; };'
         command += " rc01_check_image " + shlex.quote(str(image))
         return subprocess.run([BUSYBOX, "ash", "-c", command],
             env=self.env | {"PATH": str(tools) + os.pathsep + os.environ["PATH"]},
             capture_output=True, text=True)
 
     @unittest.skipUnless(BUSYBOX and DTC and FDTGET, "BusyBox, dtc and fdtget required for upgrade checks")
-    def test_busybox_requires_one_directory_matching_the_kernel(self):
-        valid = "sysupgrade-xiaomi_be10000/"
-        for directories in ((), ("sysupgrade-other/",), ("sysupgrade-other/", valid),
-                            (valid, valid), (valid, valid + "nested/")):
-            with self.subTest(directories=directories):
-                result = self.upgrade_image(directories=directories)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("sysupgrade directory", result.stderr)
+    def test_busybox_sysupgrade_members(self):
+        for members, valid in TAR_CASES:
+            with self.subTest(members=members):
+                result = self.upgrade_image(members)
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                if not valid:
+                    self.assertIn("sysupgrade directory", result.stderr)
 
     @unittest.skipUnless(BUSYBOX and DTC and FDTGET, "BusyBox, dtc and fdtget required for upgrade checks")
-    def test_busybox_accepts_the_shipped_image_preflight(self):
-        result = self.upgrade_image()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("bad regex", result.stderr)
-
-    @unittest.skipUnless(BUSYBOX and DTC and FDTGET, "BusyBox, dtc and fdtget required for upgrade checks")
-    def test_busybox_rejects_missing_nested_and_duplicate_kernel_members(self):
-        for names in [(), ("sysupgrade-/kernel",), ("sysupgrade-device/nested/kernel",),
-                      ("sysupgrade-xiaomi_be10000/kernel", "sysupgrade-xiaomi_be10000/kernel")]:
-            with self.subTest(names=names):
-                result = self.upgrade_image(names)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("expected exactly one sysupgrade kernel", result.stderr)
-                self.assertNotIn("bad regex", result.stderr)
+    def test_busybox_fit_and_squashfs(self):
+        for replace in (('default = "config@al02-c4"', 'default = "config@al02-c6"'),
+                        ('"kernel-1"', '""'), ('"fdt-1"', '"missing"'), ("data = <1>;", "")):
+            with self.subTest(replace=replace):
+                self.assertNotEqual(self.upgrade_image(replace=replace).returncode, 0)
+        for used in (95, 96, 4097, 2**32 + 96):
+            with self.subTest(used=used):
+                self.assertEqual(self.upgrade_image(used=used).returncode == 0, used == 96)
 
 
 if __name__ == "__main__":

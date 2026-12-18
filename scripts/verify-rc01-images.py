@@ -445,12 +445,14 @@ def read_sysupgrade(path: Path) -> tuple[bytes, bytes]:
         members = archive.getmembers()
         names = [member.name for member in members]
         require(len(names) == len(set(names)), "duplicate sysupgrade member")
-        kernels = [member for member in members if member.name.startswith("sysupgrade-") and
-                   member.name.count("/") == 1 and member.name.endswith("/kernel")]
-        require(len(kernels) == 1, "expected exactly one kernel in sysupgrade")
-        kernel_member = kernels[0]
-        root_member = archive.getmember(kernel_member.name.rsplit("/", 1)[0] + "/root")
-        require(kernel_member.isfile() and root_member.isfile(), "payload must be a regular file")
+        dirs = [m.name for m in members if m.isdir()]
+        require(len(dirs) == 1 and dirs[0].startswith("sysupgrade-") and dirs[0] != "sysupgrade-"
+                and "/" not in dirs[0], "expected a single explicit sysupgrade directory")
+        files = {m.name: m for m in members if m.isfile()}
+        kernel, root, control = (dirs[0] + "/" + name for name in ("kernel", "root", "CONTROL"))
+        require(len(files) + 1 == len(members) and {kernel, root} <= files.keys() <= {kernel, root, control},
+                "unexpected sysupgrade members")
+        kernel_member, root_member = files[kernel], files[root]
         require(0 < kernel_member.size <= 16 * 1024 * 1024 and 0 < root_member.size <= LAYOUT['partitions']['rootfs']['bytes'],
                 "unexpected sysupgrade payload size")
         return archive.extractfile(kernel_member).read(), archive.extractfile(root_member).read()

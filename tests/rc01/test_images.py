@@ -1,4 +1,6 @@
 """Boot/flash regression fixtures; no router access or firmware flashing."""
+import io
+import tarfile
 import gzip
 import hashlib
 import importlib.util
@@ -72,6 +74,49 @@ def rootfs(size=4096):
     blob[:4] = b"hsqs"
     struct.pack_into("<Q", blob, 40, size)
     return bytes(blob)
+
+
+DIR = "sysupgrade-xiaomi_be10000/"
+KERNEL, ROOTFS, CONTROL = (DIR + name for name in ("kernel", "root", "CONTROL"))
+MEMBERS = (DIR, KERNEL, ROOTFS)
+TAR_CASES = [
+    (MEMBERS, True), (MEMBERS + (CONTROL,), True),
+    ((KERNEL, ROOTFS), False), ((DIR, ROOTFS), False), ((DIR, KERNEL), False),
+    (("sysupgrade-other/", KERNEL, ROOTFS), False),
+    ((DIR, KERNEL, "sysupgrade-other/root"), False),
+    ((DIR, "sysupgrade-/kernel", ROOTFS), False),
+    ((DIR, DIR + "nested/kernel", ROOTFS), False),
+    *((MEMBERS + (extra,), False) for extra in
+      (DIR, KERNEL, ROOTFS, "sysupgrade-other/", DIR + "nested/", DIR + "other")),
+    (MEMBERS + (CONTROL, CONTROL), False),
+]
+
+
+def write_upgrade(path, members, kernel, root):
+    with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as archive:
+        for name in members:
+            member = tarfile.TarInfo(name)
+            if name.endswith("/"):
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
+            else:
+                data = {"kernel": kernel, "root": root}.get(name.split("/")[-1], b"control")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+
+
+class Sysupgrade(unittest.TestCase):
+    def test_members(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "upgrade.tar"
+            for members, valid in TAR_CASES:
+                with self.subTest(members=members):
+                    write_upgrade(path, members, b"fit", rootfs())
+                    if valid:
+                        self.assertEqual(images.read_sysupgrade(path), (b"fit", rootfs()))
+                    else:
+                        with self.assertRaises(images.VerificationError):
+                            images.read_sysupgrade(path)
 
 
 class Ramoops(unittest.TestCase):

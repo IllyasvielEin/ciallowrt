@@ -4,6 +4,7 @@
       "id": "RC01-LAYOUT",
       "paths": [
         "config/rc01/layout.json",
+        "package/base-files/files/lib/upgrade/nand.sh",
         "package/boot/uboot-tools/uboot-envtools/files/qualcommbe_ipq95xx",
         "target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh"
       ]

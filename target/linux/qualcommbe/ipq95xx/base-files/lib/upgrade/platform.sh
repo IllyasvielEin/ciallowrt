@@ -43,8 +43,9 @@ platform_do_upgrade() {
 		;;
 	xiaomi,be10000)
 		# Recheck inside the upgrade ramfs before the first NAND write.
-		rc01_check_layout || return 1
+		rc01_check_layout || { nand_do_upgrade_failed; exit 1; }
 		nand_do_upgrade "$1"
+		exit 1
 		;;
 	xiaomi,be7000|\
 	xiaomi,be7000-es|\
