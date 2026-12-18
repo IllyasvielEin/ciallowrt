@@ -75,10 +75,25 @@ done
 mkdir -p files
 cp -a config/rc01/files/. files/
 chmod 755 files/etc/uci-defaults/89-rc01-bypass
-cp defconfig/qualcommbe-rc01.config .config
-# Select the bootstrap before defconfig and check the normalized result below.
-python3 -B scripts/rc01-go-bootstrap.py configure .config
+# Local builds default to source unless an external GOROOT was supplied.
+mode="${RC01_GO_BOOTSTRAP_MODE:-${RC01_GO_BOOTSTRAP_ROOT:+external}}"
+case "${mode:-source}" in
+	external)
+		bootstrap='# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set'
+		goroot="${RC01_GO_BOOTSTRAP_ROOT:?external bootstrap requires a Go root}"
+		;;
+	source)
+		bootstrap='CONFIG_GOLANG_BUILD_BOOTSTRAP=y'
+		goroot=''
+		;;
+	*) echo "Invalid Go bootstrap mode: $mode" >&2; exit 1 ;;
+esac
+sed -E '/^(# )?CONFIG_GOLANG_(BUILD_BOOTSTRAP|EXTERNAL_BOOTSTRAP_ROOT)(=| is not set)/d' \
+	defconfig/qualcommbe-rc01.config > .config
+printf '%s\nCONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="%s"\n' "$bootstrap" "$goroot" >> .config
 make defconfig
+grep -Fqx "$bootstrap" .config
+grep -Fqx "CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=\"$goroot\"" .config
 sh scripts/validate-rc01-config.sh .config
 # Parse expanded install recipes before spending time compiling a toolchain.
 make -C package/emortal/rc01-platform TOPDIR="$PWD" -n compile >/dev/null

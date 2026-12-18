@@ -21,13 +21,14 @@ python3 -B -m unittest discover -s tests/rc01 -v
 sh scripts/rc01-verify-inputs.sh --busybox-only /tmp/rc01-test-host && . /tmp/rc01-test-host/env.sh
 ```
 
-静态与公开产物门禁按文档提供各命令所需的输入：
+布局、配置与构建产物检查所需的输入见构建文档。
 
 ```sh
 python3 -B scripts/rc01-layout.py --check-generated
 sh scripts/validate-rc01-config.sh
 sh scripts/validate-rc01-nand.sh "$kernel_dir" "$kernel_dir/vmlinux"
 sh scripts/validate-rc01-honk-kernel.sh "$kernel_dir/.config" "$kernel_dir/vmlinux"
+python3 -B scripts/verify-rc01-images.py "$target_dir"
 ```
 
 ## 上游同步与本地覆盖

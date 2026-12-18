@@ -4,9 +4,8 @@
 Only the external collaborators are replaced: scripts/feeds and make log what
 they were called with, and the feeds are tiny local Git repositories at the
 commits pinned in the fixture's feeds.conf. The controlled patches are the real
-ones. The Go preimages are the pristine fixtures in tests/rc01/fixtures; the
-tailscale and mihomo recipes are rebuilt from each patch's own old-side lines,
-which exercises patch application without checking upstream file content.
+ones. The Go, tailscale and mihomo recipes are rebuilt from the patches'
+old-side lines, which exercises application without checking upstream content.
 The honk recipe is the pristine upstream file at the pinned daeuniverse commit
 (tests/rc01/fixtures/daeuniverse), so its patch is checked against real text.
 """
@@ -21,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from clean_env import clean_environ  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = ROOT / "tests/rc01/fixtures/go/lang/golang"
 DAEUNIVERSE = ROOT / "tests/rc01/fixtures/daeuniverse"
 PATCHES = ROOT / "config/rc01/patches"
 GIT_ENV = {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
@@ -75,7 +73,7 @@ def make_project(work, defconfig=""):
     for directory in ("scripts", "config/rc01/files/etc/uci-defaults",
                       "defconfig", "test-bin"):
         (project / directory).mkdir(parents=True, exist_ok=True)
-    for name in ("prepare-rc01.sh", "rc01-layout.py", "rc01-go-bootstrap.py", "validate-rc01-go-version.py"):
+    for name in ("prepare-rc01.sh", "rc01-layout.py"):
         shutil.copy2(ROOT / "scripts" / name, project / "scripts" / name)
     for relative in ("config/rc01/layout.json", "config/rc01/layout.mk",
                      "package/emortal/rc01-platform/files/rc01-layout.sh"):
@@ -86,18 +84,17 @@ def make_project(work, defconfig=""):
     (project / "config/rc01/files/etc/uci-defaults/89-rc01-bypass").write_text("fixture\n")
     (project / "defconfig/qualcommbe-rc01.config").write_text(defconfig)
 
-    def recipe(pattern, path):
+    def recipes(pattern):
         patch, = PATCHES.glob(pattern)
-        return {path: preimage_from_patch(patch.read_text(), path)}
+        text = patch.read_text()
+        return {path: preimage_from_patch(text, path) for path in re.findall(r"^--- a/(.+)$", text, re.M)}
 
     pins = {
         "packages": make_feed(project, "packages", {
-            "lang/golang/golang-bootstrap/Makefile": (FIXTURES / "golang-bootstrap/Makefile").read_text(),
-            "lang/golang/golang-compiler.mk": (FIXTURES / "golang-compiler.mk").read_text(),
-            "lang/golang/golang-host-build.mk": (FIXTURES / "golang-host-build.mk").read_text(),
-            **recipe("packages/*-tailscale-*.patch", "net/tailscale/Makefile"),
+            **recipes("golang/*-local-toolchain.patch"),
+            **recipes("packages/*-tailscale-*.patch"),
         }),
-        "nikki": make_feed(project, "nikki", recipe("packages/*-mihomo-*.patch", "mihomo-meta/Makefile")),
+        "nikki": make_feed(project, "nikki", recipes("packages/*-mihomo-*.patch")),
         "daeuniverse": make_feed(project, "daeuniverse", {
             "honk/Makefile": (DAEUNIVERSE / "honk/Makefile").read_text(),
         }),
@@ -106,20 +103,9 @@ def make_project(work, defconfig=""):
         "".join(f"src-git {name} https://example.invalid/{name}.git^{sha}\n" for name, sha in pins.items()))
 
     executable(project / "scripts/feeds", 'echo "feeds $*" >> "$RC01_TEST_EVENTS"\n')
-    executable(project / "scripts/validate-rc01-config.sh",
-               'echo validate >> "$RC01_TEST_EVENTS"\n'
-               'exec "$RC01_TEST_PYTHON" -B scripts/rc01-go-bootstrap.py validate-config "$1"\n')
+    executable(project / "scripts/validate-rc01-config.sh", 'echo validate >> "$RC01_TEST_EVENTS"\n')
     executable(project / "test-bin/python3", 'exec "$RC01_TEST_PYTHON" -B "$@"\n')
-    executable(project / "test-bin/make", '''case "$*" in
-    defconfig)
-        "$RC01_TEST_PYTHON" -B scripts/rc01-go-bootstrap.py validate-config .config
-        echo defconfig >> "$RC01_TEST_EVENTS"
-        if [ "${RC01_TEST_MANGLE_CONFIG:-0}" = 1 ]; then
-            echo CONFIG_GOLANG_BUILD_BOOTSTRAP=y >> .config
-        fi ;;
-    *) echo recipe-parse >> "$RC01_TEST_EVENTS" ;;
-esac
-''')
+    executable(project / "test-bin/make", 'echo "$*" >> "$RC01_TEST_EVENTS"\n')
     return project
 
 
@@ -161,9 +147,9 @@ class ValidationProject:
         target.unlink(missing_ok=True)
         target.symlink_to(self.root / "feeds" / feed / "honk")
 
-    def validate(self, text, extra_env=None):
+    def validate(self, text):
         config = self.root / ".config"
         config.write_text(text)
         return subprocess.run(["sh", str(self.root / "scripts/validate-rc01-config.sh"), str(config)],
                               capture_output=True, text=True,
-                              env=clean_environ() | {"RC01_GO_BOOTSTRAP_ROOT": ""} | (extra_env or {}))
+                              env=clean_environ())

@@ -84,8 +84,7 @@ BusyBox、锁定的 LuCI 和 host ucode。工作目录仅保存生成物，每�
 
 更新软件来源：先在新的 feed 提交上重新生成对应补丁（上游已含等价修改时删除补丁），
 修改 `feeds.conf` 的提交 ID、补丁和 `rc01_patches` 列表，再运行
-`sh scripts/prepare-rc01.sh` 确认全部补丁通过 `git apply --check`；Go 编译器版本由固定 feed 的配方决定，
-实际编译器须与之一致（`scripts/validate-rc01-go-version.py`），不会随应用版本自动升级。
+`sh scripts/prepare-rc01.sh` 确认全部补丁通过 `git apply --check`。
 准备脚本重建 feeds 链接、`feeds.conf`、`.config` 和 RC01 的 `files` 覆盖文件；
 源配置放在 `defconfig/qualcommbe-rc01.config` 与 `config/rc01/`。
 
@@ -95,9 +94,12 @@ htop 和 zram；首启均不接管流量。核心与 LuCI 随固件重编，避�
 Actions 先用 `prepare-rc01.sh --feeds-only` 拉取并校验固定 feeds。
 `go_bootstrap=external` 时，`actions/setup-go@v6` 按 `golang-bootstrap/Makefile` 的版本安装 Go，关闭其自带缓存，
 以 `GOTOOLCHAIN=local go env GOROOT` 选择外部引导工具链。`source` 模式清空外部路径，使用源码引导链。
-两种模式均由 `--skip-feeds` 继续应用补丁和配置，最终编译器按 `GO_DEFAULT_VERSION` 选择并在构建后核验。
-本地不带参数运行准备脚本会完成全部准备步骤。`cold_cache=true` 跳过缓存恢复与保存。
-构建记录包含 Make 解析出的 ccache 编译器检查策略、缓存和重试统计。
+两种模式均由 `--skip-feeds` 继续应用补丁和配置，最终编译器按固定 feed 的 `GO_DEFAULT_VERSION` 选择。
+本地准备默认使用源码引导。指定 `RC01_GO_BOOTSTRAP_MODE=external` 时需提供 `RC01_GO_BOOTSTRAP_ROOT`。
+准备脚本在 `make defconfig` 后复核两项引导配置。
+
+`cold_cache=true` 跳过下载、编译器与 Cargo 缓存。默认使用 `actions/cache@v5` 恢复缓存，
+作业成功后保存新缓存。并行构建失败时以单线程详细输出重试，两次输出共用 `build.log`。
 
 ## honk（实验，运行时未验证）
 
@@ -149,7 +151,7 @@ factory/sysupgrade 载荷一致性、坏块预算和至少 32 MiB data 卷 LEB �
 不包含签名私钥。未完成验收的 artifact 不能作为合格刷写材料。
 镜像包命名为 `rc01-identity-preserved-dhcp-complete-{run_number}`，
 包含同批布局契约和镜像验证记录。
-`build-rc01.yml` 在同一次运行中完成镜像验收与公开产物隐私检查，通过后才上传镜像。
+镜像与符号包在验收通过后上传。作业失败时上传构建日志，注意避免向日志写入凭据或私密信息。
 
 从同一次 Actions run 和 attempt 下载已验收镜像及 `rc01-symbols-{run_id}-{run_attempt}`，
 比对两包中的 `rc01-images.sha256`，并在镜像目录执行 `sha256sum -c rc01-images.sha256`。

@@ -1,7 +1,6 @@
 """Pinned feeds, controlled patches and their application by prepare-rc01.sh; offline."""
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -91,9 +90,6 @@ class PrepareAppliesControlledPatches(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(events, ["feeds update -a"])
         self.assertFalse((self.project / ".config").exists())
-        version = subprocess.check_output([sys.executable, "-B", "scripts/rc01-go-bootstrap.py", "version"],
-                                          cwd=self.project, text=True)
-        self.assertEqual(version.strip(), "1.24.13")
         result, events = run("--skip-feeds")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("feeds update -a", events)
@@ -104,6 +100,19 @@ class PrepareAppliesControlledPatches(unittest.TestCase):
             result, events = run(flag)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not at its pinned commit", result.stderr)
+
+    def test_bootstrap_modes_replace_previous_settings_before_validation(self):
+        base = self.project / "defconfig/qualcommbe-rc01.config"
+        base.write_text('CONFIG_GOLANG_BUILD_BOOTSTRAP=y\nCONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="/old"\n')
+        for mode, expected in (
+            ("external", ['# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set', 'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="/go"']),
+            ("source", ['CONFIG_GOLANG_BUILD_BOOTSTRAP=y', 'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=""']),
+        ):
+            env = {"RC01_GO_BOOTSTRAP_MODE": mode, "RC01_GO_BOOTSTRAP_ROOT": "/go"}
+            result, events = fixture.run_prepare(self.project, sys.executable, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertLess(events.index("defconfig"), events.index("validate"))
+            self.assertEqual((self.project / ".config").read_text().splitlines(), expected)
 
     def test_honk_recipe_drift_stops_prepare(self):
         recipe = self.project / "feeds/daeuniverse/honk/Makefile"

@@ -43,8 +43,7 @@ class HonkConfiguration(unittest.TestCase):
     def test_real_validator_requires_builtin_honk_and_source_feed(self):
         with tempfile.TemporaryDirectory() as work:
             project = fixture.ValidationProject(work)
-            config = BASE_CONFIG.read_text() + (
-                'CONFIG_GOLANG_BUILD_BOOTSTRAP=y\nCONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=""\n')
+            config = BASE_CONFIG.read_text()
             result = project.validate(config)
             self.assertEqual(result.returncode, 0, result.stderr)
             for line in ("CONFIG_PACKAGE_honk=m", "# CONFIG_PACKAGE_honk is not set"):

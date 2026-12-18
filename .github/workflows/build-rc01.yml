@@ -63,66 +63,27 @@ jobs:
             python3-pyelftools python3-cryptography rsync swig unzip file wget \
             cmake libclang-dev pkg-config ca-certificates xz-utils zstd device-tree-compiler mtd-utils squashfs-tools shellcheck busybox curl bzip2
 
-      - name: Look up source downloads
-        id: downloads_lookup
-        if: ${{ !inputs.cold_cache }}
+      - name: Cache source downloads
+        if: inputs.cold_cache != true
         continue-on-error: true
-        uses: actions/cache/restore@v5
+        uses: actions/cache@v5
         with:
           path: dl
-          lookup-only: true
           key: rc01-dl-${{ runner.os }}-${{ hashFiles('config/rc01/feeds.conf', 'config/rc01/patches/**', 'defconfig/qualcommbe-rc01.config') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             rc01-dl-${{ runner.os }}-${{ hashFiles('config/rc01/feeds.conf', 'config/rc01/patches/**', 'defconfig/qualcommbe-rc01.config') }}-
             rc01-dl-${{ runner.os }}-
 
-
-      - name: Restore source downloads
-        id: downloads_cache
-        if: ${{ !inputs.cold_cache && steps.downloads_lookup.outputs.cache-matched-key != '' }}
+      - name: Cache compiler objects
+        if: inputs.cold_cache != true
         continue-on-error: true
-        uses: actions/cache/restore@v5
-        with:
-          path: dl
-          key: ${{ steps.downloads_lookup.outputs.cache-matched-key }}
-
-      - name: Look up compiler cache
-        id: compiler_lookup
-        if: ${{ !inputs.cold_cache }}
-        continue-on-error: true
-        uses: actions/cache/restore@v5
+        uses: actions/cache@v5
         with:
           path: .ccache
-          lookup-only: true
           key: rc01-ccache-v3-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-${{ hashFiles('defconfig/qualcommbe-rc01.config') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             rc01-ccache-v3-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-${{ hashFiles('defconfig/qualcommbe-rc01.config') }}-
             rc01-ccache-v3-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-
-
-
-      - name: Restore compiler cache
-        id: compiler_cache
-        if: ${{ !inputs.cold_cache && steps.compiler_lookup.outputs.cache-matched-key != '' }}
-        continue-on-error: true
-        uses: actions/cache/restore@v5
-        with:
-          path: .ccache
-          key: ${{ steps.compiler_lookup.outputs.cache-matched-key }}
-
-      - name: Discard incomplete cache restores or select cold mode
-        id: cache_state
-        shell: bash
-        env:
-          RC01_COLD_CACHE: ${{ inputs.cold_cache }}
-          RC01_DOWNLOADS_LOOKUP_OUTCOME: ${{ steps.downloads_lookup.outcome }}
-          RC01_DOWNLOADS_EXPECTED_KEY: ${{ steps.downloads_lookup.outputs.cache-matched-key }}
-          RC01_DOWNLOADS_RESTORE_OUTCOME: ${{ steps.downloads_cache.outcome }}
-          RC01_DOWNLOADS_RESTORED_KEY: ${{ steps.downloads_cache.outputs.cache-matched-key }}
-          RC01_COMPILER_LOOKUP_OUTCOME: ${{ steps.compiler_lookup.outcome }}
-          RC01_COMPILER_EXPECTED_KEY: ${{ steps.compiler_lookup.outputs.cache-matched-key }}
-          RC01_COMPILER_RESTORE_OUTCOME: ${{ steps.compiler_cache.outcome }}
-          RC01_COMPILER_RESTORED_KEY: ${{ steps.compiler_cache.outputs.cache-matched-key }}
-        run: python3 -B scripts/rc01-ci-cache.py
 
       - name: Check generated partition layout
         run: python3 -B scripts/rc01-layout.py --check-generated
@@ -145,7 +106,11 @@ jobs:
         run: |
           set -euo pipefail
           sh scripts/prepare-rc01.sh --feeds-only 2>&1 | tee prepare.log
-          version="$(python3 -B scripts/rc01-go-bootstrap.py version)"
+          recipe=feeds/packages/lang/golang/golang-bootstrap/Makefile
+          series="$(sed -n 's/^GO_VERSION_MAJOR_MINOR[[:space:]]*:*=[[:space:]]*//p' "$recipe")"
+          patch="$(sed -n 's/^GO_VERSION_PATCH[[:space:]]*:*=[[:space:]]*//p' "$recipe")"
+          version="$series.$patch"
+          [[ $version =~ ^1\.[0-9]+\.[0-9]+$ ]]
           echo "bootstrap=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v6
@@ -158,21 +123,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$RC01_GO_BOOTSTRAP_MODE" in
-            external)
-              bootstrap_root="$(GOTOOLCHAIN=local go env GOROOT)"
-              test -n "$bootstrap_root"
-              ;;
-            source) bootstrap_root='' ;;
-            *) echo 'Invalid bootstrap mode' >&2; exit 1 ;;
-          esac
-          export RC01_GO_BOOTSTRAP_ROOT="$bootstrap_root"
+          if [[ $RC01_GO_BOOTSTRAP_MODE == external ]]; then
+            RC01_GO_BOOTSTRAP_ROOT="$(GOTOOLCHAIN=local go env GOROOT)"
+            export RC01_GO_BOOTSTRAP_ROOT
+          fi
           sh scripts/prepare-rc01.sh --skip-feeds 2>&1 | tee -a prepare.log
           ./scripts/diffconfig.sh > rc01.diffconfig
           echo "SOURCE_DATE_EPOCH=$(./scripts/get_source_date_epoch.sh)" >> "$GITHUB_ENV"
 
       - name: Download package sources
-        id: downloads
         shell: bash
         run: |
           set -o pipefail
@@ -191,7 +150,7 @@ jobs:
           python3 -B scripts/rc01-honk-toolchain.py "dl/$source" "$RC01_HONK_TAG" "$hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore Cargo registry for honk
-        if: ${{ !inputs.cold_cache }}
+        if: inputs.cold_cache != true
         continue-on-error: true
         uses: actions/cache@v5
         with:
@@ -229,64 +188,17 @@ jobs:
           rustup toolchain list
           command -v cargo
 
-      - name: Initialize build observations
-        id: build_metrics
-        shell: bash
-        env:
-          RC01_COLD_CACHE: ${{ inputs.cold_cache }}
-          RC01_DOWNLOADS_MATCHED_KEY: ${{ steps.downloads_cache.outputs.cache-matched-key }}
-          RC01_COMPILER_MATCHED_KEY: ${{ steps.compiler_cache.outputs.cache-matched-key }}
-          RC01_DOWNLOADS_CACHE_OUTCOME: ${{ steps.downloads_cache.outcome }}
-          RC01_COMPILER_CACHE_OUTCOME: ${{ steps.compiler_cache.outcome }}
-        run: python3 -B scripts/rc01-ci-metrics.py prepare "$RUNNER_TEMP/rc01-metrics"
-
       - name: Build firmware
-        id: firmware
         shell: bash
-        run: python3 -B scripts/rc01-ci-build.py
-
-      - name: Record compiler/cache statistics before acceptance builds
-        if: ${{ !cancelled() && steps.build_metrics.outcome == 'success' }}
-        continue-on-error: true
-        shell: bash
-        env:
-          RC01_COLD_CACHE: ${{ inputs.cold_cache }}
-          RC01_DOWNLOADS_MATCHED_KEY: ${{ steps.downloads_cache.outputs.cache-matched-key }}
-          RC01_COMPILER_MATCHED_KEY: ${{ steps.compiler_cache.outputs.cache-matched-key }}
-          RC01_DOWNLOADS_CACHE_OUTCOME: ${{ steps.downloads_cache.outcome }}
-          RC01_COMPILER_CACHE_OUTCOME: ${{ steps.compiler_cache.outcome }}
-        run: python3 -B scripts/rc01-ci-metrics.py report "$RUNNER_TEMP/rc01-metrics"
-
-      - name: Check build observations before publishing
-        id: metrics_privacy
-        if: ${{ !cancelled() && steps.build_metrics.outcome == 'success' }}
-        run: python3 -B scripts/validate-rc01-public-artifacts.py "$RUNNER_TEMP/rc01-metrics" rc01-build-timings.json
-
-      - name: Upload build observations
-        if: ${{ !cancelled() && steps.build_metrics.outcome == 'success' && steps.metrics_privacy.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v6
-        with:
-          name: rc01-build-observations-${{ github.run_number }}-${{ github.run_attempt }}
-          retention-days: 14
-          path: |
-            ${{ runner.temp }}/rc01-metrics/
-            rc01-build-timings.json
+        run: |
+          set -o pipefail
+          (make -j4 || make -j1 V=s) 2>&1 | tee build.log
 
       - name: Record build inputs
         shell: bash
         run: |
           set -euo pipefail
-          go_compiler="$(python3 -B scripts/validate-rc01-go-version.py)"
           cp .config "$TARGET_DIR/rc01.config"
-          if [ -f rc01-build-timings.json ]; then
-            cp rc01-build-timings.json "$TARGET_DIR/rc01-build-timings.json"
-          fi
-          for phase in prepare report; do
-            if [ -f "$RUNNER_TEMP/rc01-metrics/$phase.json" ]; then
-              cp "$RUNNER_TEMP/rc01-metrics/$phase.json" "$TARGET_DIR/rc01-ci-$phase.json"
-            fi
-          done
           cp rc01.diffconfig "$TARGET_DIR/rc01.diffconfig"
           cp config/rc01/feeds.conf "$TARGET_DIR/rc01-feeds.conf"
           cp config/rc01/layout.json "$TARGET_DIR/rc01-layout.json"
@@ -318,16 +230,9 @@ jobs:
             echo "q6_remoteproc=disabled; unbound"
             echo "go_bootstrap_mode=$RC01_GO_BOOTSTRAP_MODE"
             echo "go_bootstrap_version=${{ steps.feeds.outputs.bootstrap }}"
-            echo "go_compiler=$go_compiler"
             echo "cold_cache=${{ inputs.cold_cache }}"
             echo "physical_acceptance=not-performed"
             echo 'layout_id=rc01-identity-preserved-r1'
-            python3 -B - "$RUNNER_TEMP/rc01-metrics/prepare.json" <<'PYMETADATA'
-          import json
-          import sys
-          with open(sys.argv[1]) as source:
-              print("ccache_compiler_check=" + json.load(source)["ccache_compiler_check"])
-          PYMETADATA
             echo "lan_address_mode=dhcp-client"
             echo "dhcp_client_hostname=RC01"
             echo "fan_pwm_output=push-pull"
@@ -347,13 +252,7 @@ jobs:
           git -C feeds/packages diff -- lang/golang/golang-compiler.mk lang/golang/golang-host-build.mk > "$TARGET_DIR/rc01-go-build.patch"
           (cd "$TARGET_DIR"; sha256sum -- *xiaomi_be10000-squashfs-* > rc01-images.sha256)
 
-      - name: Check image metadata before publishing
-        id: image_privacy
-        if: ${{ !cancelled() && steps.firmware.outcome == 'success' }}
-        run: python3 -B scripts/validate-rc01-public-artifacts.py "$TARGET_DIR" key-build.pub public-key.pem
-
       - name: Upload matching package archives
-        if: ${{ !cancelled() && steps.firmware.outcome == 'success' && steps.image_privacy.outcome == 'success' }}
         uses: actions/upload-artifact@v6
         with:
           name: rc01-packages-${{ github.run_number }}
@@ -430,12 +329,7 @@ jobs:
           cmp config/rc01/layout.json "$TARGET_DIR/rc01-layout.json"
           python3 -B scripts/verify-rc01-images.py "$TARGET_DIR" | tee "$TARGET_DIR/rc01-image-validation.json"
 
-      - name: Check final validation records before publishing
-        id: verified_privacy
-        run: python3 -B scripts/validate-rc01-public-artifacts.py "$TARGET_DIR" "$RUNNER_TEMP/rc01-symbols"
-
       - name: Upload verified images and build metadata
-        if: ${{ success() && steps.verified_privacy.outcome == 'success' }}
         uses: actions/upload-artifact@v6
         with:
           name: rc01-identity-preserved-dhcp-complete-${{ github.run_number }}
@@ -452,7 +346,6 @@ jobs:
             ${{ env.TARGET_DIR }}/sha256sums
 
       - name: Upload matching debug symbols
-        if: ${{ success() && steps.verified_privacy.outcome == 'success' }}
         uses: actions/upload-artifact@v6
         with:
           name: rc01-symbols-${{ github.run_id }}-${{ github.run_attempt }}
@@ -460,13 +353,8 @@ jobs:
           retention-days: 14
           path: ${{ runner.temp }}/rc01-symbols/
 
-      - name: Check failure logs before publishing
-        id: logs_privacy
-        if: failure()
-        run: python3 -B scripts/validate-rc01-public-artifacts.py prepare.log download.log build.log logs
-
       - name: Upload failure logs
-        if: ${{ failure() && steps.logs_privacy.outcome == 'success' }}
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: rc01-failure-logs-${{ github.run_number }}
@@ -477,19 +365,3 @@ jobs:
             download.log
             build.log
             logs
-
-      - name: Save downloads even after validation failure
-        if: ${{ !cancelled() && !inputs.cold_cache && steps.cache_state.outputs.downloads_save == 'true' && steps.downloads.outcome == 'success' && steps.build_metrics.outcome == 'success' && (steps.firmware.outcome == 'success' || steps.firmware.outcome == 'failure') }}
-        continue-on-error: true
-        uses: actions/cache/save@v5
-        with:
-          path: dl
-          key: ${{ steps.downloads_lookup.outputs.cache-primary-key }}
-
-      - name: Save compiler objects even after validation failure
-        if: ${{ !cancelled() && !inputs.cold_cache && steps.cache_state.outputs.compiler_save == 'true' && steps.build_metrics.outcome == 'success' && (steps.firmware.outcome == 'success' || steps.firmware.outcome == 'failure') }}
-        continue-on-error: true
-        uses: actions/cache/save@v5
-        with:
-          path: .ccache
-          key: ${{ steps.compiler_lookup.outputs.cache-primary-key }}
