@@ -6,11 +6,10 @@ they were called with, and the feeds are tiny local Git repositories at the
 commits pinned in the fixture's feeds.conf. The controlled patches are the real
 ones. The Go preimages are the pristine fixtures in tests/rc01/fixtures; the
 tailscale and mihomo recipes are rebuilt from each patch's own old-side lines,
-which checks the patch/manifest contract but not the upstream file content.
+which exercises patch application without checking upstream file content.
 The honk recipe is the pristine upstream file at the pinned daeuniverse commit
 (tests/rc01/fixtures/daeuniverse), so its patch is checked against real text.
 """
-import json
 import os
 from pathlib import Path
 import re
@@ -87,20 +86,18 @@ def make_project(work, defconfig=""):
     (project / "config/rc01/files/etc/uci-defaults/89-rc01-bypass").write_text("fixture\n")
     (project / "defconfig/qualcommbe-rc01.config").write_text(defconfig)
 
-    patch = lambda relative: (PATCHES / relative).read_text()
-    manifest = {item["feed"]: item for item in json.loads((PATCHES / "packages/manifest.json").read_text())["packages"]}
+    def recipe(pattern, path):
+        patch, = PATCHES.glob(pattern)
+        return {path: preimage_from_patch(patch.read_text(), path)}
+
     pins = {
         "packages": make_feed(project, "packages", {
             "lang/golang/golang-bootstrap/Makefile": (FIXTURES / "golang-bootstrap/Makefile").read_text(),
             "lang/golang/golang-compiler.mk": (FIXTURES / "golang-compiler.mk").read_text(),
             "lang/golang/golang-host-build.mk": (FIXTURES / "golang-host-build.mk").read_text(),
-            manifest["packages"]["path"]: preimage_from_patch(
-                patch("packages/" + manifest["packages"]["patch"]), manifest["packages"]["path"]),
+            **recipe("packages/*-tailscale-*.patch", "net/tailscale/Makefile"),
         }),
-        "nikki": make_feed(project, "nikki", {
-            manifest["nikki"]["path"]: preimage_from_patch(
-                patch("packages/" + manifest["nikki"]["patch"]), manifest["nikki"]["path"]),
-        }),
+        "nikki": make_feed(project, "nikki", recipe("packages/*-mihomo-*.patch", "mihomo-meta/Makefile")),
         "daeuniverse": make_feed(project, "daeuniverse", {
             "honk/Makefile": (DAEUNIVERSE / "honk/Makefile").read_text(),
         }),

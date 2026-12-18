@@ -3,7 +3,7 @@
 本页说明构建方法与验收契约；具体镜像的验收状态以对应构建产物和验证结果为准。
 
 适用于小米万兆 RC01 / BE10000 / IPQ9570。平台基于 VIKINGYFY/immortalwrt `owrt`，
-合并来源与本地覆盖以 `scripts/rc01-platform-sources.json` 为准；保留上游作者与许可。
+合并历史见 Git，本地覆盖路径列在 `scripts/rc01-platform-sources.json`，保留上游作者与许可。
 无线固件包含二进制组件。内核为 6.18.67，mac80211 使用 backports 7.2 上游合并及本地生命周期保护，
 平台、驱动、无线固件和引导器不随软件 feeds 自动更新。
 
@@ -42,9 +42,7 @@ APPSBLENV 分区为 512 KiB，擦除块 128 KiB，环境工具搜索范围为两
   `golang/` 修改 packages 的 `lang/golang/*.mk`（编译器与主机 Go 使用本地工具链），
   `packages/` 将 Tailscale、Mihomo 升到审核过的版本（Mihomo 补丁同时让构建时间取 `SOURCE_DATE_EPOCH`），
   `honk/` 修改 daeuniverse feed 的 `honk/Makefile`（见下文 honk）。
-  `packages/manifest.json` 记录每个包的 feed、路径、补丁、版本、源码提交与哈希以及补丁后配方的摘要，
-  供产物元数据核对。
-- `scripts/prepare-rc01.sh` 在 `./scripts/feeds update -a` 之后，确认每个 feed 位于固定提交，
+- `scripts/prepare-rc01.sh` 在 `./scripts/feeds update -a` 之后，确认需要打补丁的 feed 位于固定提交，
   再对每个补丁依次执行 `git -C feeds/<feed> apply --check <补丁>` 与 `git apply`；
   已应用的补丁（反向检查通过）跳过，任何补丁不能干净应用都立即失败。新增受控补丁时
   在该脚本的 `rc01_patches` 列表中加一行。
@@ -54,8 +52,8 @@ APPSBLENV 分区为 512 KiB，擦除块 128 KiB，环境工具搜索范围为两
 - 软件包中不含 dae/daed/daede 的任何形式；`validate-rc01-config.sh` 会拒绝它们及 `vmlinux-btf`、`vmlinux-btf-builtin`。
 
 产物的 `rc01-build-metadata.txt` 记录仓库提交与树、各 feed 的提交、受控补丁文件的 SHA-256、
-`SOURCE_DATE_EPOCH`、Go bootstrap 等；`rc01-source-metadata.py` 在构建后核验平台来源、
-补丁后的配方与 feed 提交并生成 `rc01-source-metadata.json`。CI 负责选择 bootstrap、缓存和发布前检查。
+`SOURCE_DATE_EPOCH` 和 Go bootstrap。内核与 backports 的版本和下载摘要分别取自
+`target/linux/generic/kernel-6.18` 和 `package/kernel/mac80211/Makefile`。
 
 CialloWrt 全量固件编译只在 GitHub Actions 中执行，严禁在本地开发机运行。
 本地安装项目要求的 OpenWrt 主机依赖后，可执行下列检查。
@@ -85,7 +83,7 @@ BusyBox、锁定的 LuCI 和 host ucode。工作目录仅保存生成物，每�
 （RGB 页面校验未设置时回退到 `feeds/luci`）；仅提供内核、无线源码和 ucode 不足以运行新增的页面保存校验。
 
 更新软件来源：先在新的 feed 提交上重新生成对应补丁（上游已含等价修改时删除补丁），
-修改 `feeds.conf` 的提交 ID、补丁、`manifest.json` 和 `rc01_patches` 列表，再运行
+修改 `feeds.conf` 的提交 ID、补丁和 `rc01_patches` 列表，再运行
 `sh scripts/prepare-rc01.sh` 确认全部补丁通过 `git apply --check`；Go 编译器版本由固定 feed 的配方决定，
 实际编译器须与之一致（`scripts/validate-rc01-go-version.py`），不会随应用版本自动升级。
 准备脚本重建 feeds 链接、`feeds.conf`、`.config` 和 RC01 的 `files` 覆盖文件；
@@ -147,7 +145,7 @@ factory/sysupgrade 载荷一致性、坏块预算和至少 32 MiB data 卷 LEB �
 同时检查 `honk-core`、`/etc/config/honk`、`89-rc01-bypass` 和 `90-honk-autostart` 是否存在。
 升级前检查全部 26 个分区的名称、位置和几何，以及身份区 ECC 和坏块状况。
 
-通过的构建交付 factory、sysupgrade、校验和、配置、feeds 与补丁记录、package manifest 及同批 APK/公钥，
+通过的构建交付 factory、sysupgrade、校验和、配置、feeds 与补丁记录、OpenWrt 生成的 `*.manifest` 及同批 APK/公钥，
 不包含签名私钥。未完成验收的 artifact 不能作为合格刷写材料。
 镜像包命名为 `rc01-identity-preserved-dhcp-complete-{run_number}`，
 包含同批布局契约和镜像验证记录。

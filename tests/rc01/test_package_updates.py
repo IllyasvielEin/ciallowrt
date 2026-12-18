@@ -1,6 +1,5 @@
 """Pinned feeds, controlled patches and their application by prepare-rc01.sh; offline."""
 from pathlib import Path
-import json
 import re
 import subprocess
 import sys
@@ -12,7 +11,6 @@ import prepare_fixture as fixture  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PATCHES = ROOT / "config/rc01/patches"
-MANIFEST = json.loads((PATCHES / "packages/manifest.json").read_text())["packages"]
 PREPARE = (ROOT / "scripts/prepare-rc01.sh").read_text()
 FEEDS = dict(re.fullmatch(r"src-git (\S+) \S+\^([0-9a-f]{40})", line).groups()
              for line in (ROOT / "config/rc01/feeds.conf").read_text().splitlines() if line)
@@ -40,35 +38,13 @@ class PinnedFeeds(unittest.TestCase):
         self.assertEqual(len(lines), len(FEEDS))
         self.assertNotIn("daede", (ROOT / "config/rc01/feeds.conf").read_text())
 
-    def test_manifest_and_patches_agree_with_feed_pins_and_prepare(self):
+    def test_prepare_lists_each_patch_once_for_a_pinned_feed(self):
         listed = patch_list()
         patches = {p.relative_to(ROOT).as_posix() for p in PATCHES.glob("*/*.patch")}
         self.assertEqual({patch for _, patch in listed}, patches)
         self.assertEqual(len(listed), len(patches))
-        for _, patch in listed:
-            self.assertTrue((ROOT / patch).is_file())
-        for item in MANIFEST:
-            with self.subTest(patch=item["patch"]):
-                self.assertIn((item["feed"], f"config/rc01/patches/packages/{item['patch']}"), listed)
-                self.assertRegex(item["applied_sha256"], r"^[0-9a-f]{64}$")
         for feed, _ in listed:
             self.assertIn(feed, FEEDS)
-
-    def test_patches_declare_the_reviewed_version_and_source_hash(self):
-        for item in MANIFEST:
-            with self.subTest(patch=item["patch"]):
-                patch = (PATCHES / "packages" / item["patch"]).read_text()
-                self.assertIn(f"--- a/{item['path']}\n", patch)
-                added = {line[1:].split(":=", 1)[0]: line[1:].split(":=", 1)[1]
-                         for line in patch.splitlines() if line[:1] in (" ", "+") and ":=" in line}
-                self.assertEqual(added["PKG_VERSION"], item["version"])
-                key = "PKG_HASH" if item["feed"] == "packages" else "PKG_MIRROR_HASH"
-                self.assertEqual(added[key], item["source_sha256"])
-                if item["feed"] == "nikki":
-                    self.assertEqual(added["PKG_SOURCE_VERSION"], item["source_commit"])
-                    self.assertEqual(added["PKG_BUILD_VERSION"], "v" + item["version"])
-                    # Reproducible build time is part of the patch, not a hidden pre-step.
-                    self.assertIn('PKG_BUILD_TIME:=$(shell date -u -d "@$(SOURCE_DATE_EPOCH)" -Iseconds)', patch)
 
     def test_prepare_has_no_resolver_replay_or_dae_inputs(self):
         for text in ("software-sources", ".rc01-sources", "RC01_WITH_DAE", "RC01_UPDATE_MODE",
@@ -97,11 +73,11 @@ class PrepareAppliesControlledPatches(unittest.TestCase):
         self.assertLess(events.index("feeds update -a"), events.index("feeds update -i"))
         self.assertIn("GOTOOLCHAIN=local", self.recipe("packages", "lang/golang/golang-compiler.mk"))
         self.assertIn("GOTOOLCHAIN=local", self.recipe("packages", "lang/golang/golang-host-build.mk"))
-        for item in MANIFEST:
-            text = self.recipe(item["feed"], item["path"])
-            self.assertEqual(variable(text, "PKG_VERSION"), item["version"])
-        nikki = next(item for item in MANIFEST if item["feed"] == "nikki")
-        self.assertIn("SOURCE_DATE_EPOCH", self.recipe("nikki", nikki["path"]))
+        tailscale = self.recipe("packages", "net/tailscale/Makefile")
+        mihomo = self.recipe("nikki", "mihomo-meta/Makefile")
+        self.assertEqual(variable(tailscale, "PKG_RELEASE"), "1")
+        self.assertRegex(variable(mihomo, "PKG_SOURCE_VERSION"), r"^[0-9a-f]{40}$")
+        self.assertIn("SOURCE_DATE_EPOCH", variable(mihomo, "PKG_BUILD_TIME"))
         # Applied patches stay uncommitted so the feed remains at its pinned HEAD.
         self.assertEqual(variable(self.recipe("daeuniverse", "honk/Makefile"), "PKG_RELEASE"), "2")
         for feed in ("packages", "nikki", "daeuniverse"):
@@ -157,8 +133,7 @@ class PrepareAppliesControlledPatches(unittest.TestCase):
         self.assertNotIn("feeds update -i", events)
 
     def test_patch_that_does_not_apply_fails_check_without_touching_that_recipe(self):
-        nikki = next(item for item in MANIFEST if item["feed"] == "nikki")
-        path = self.project / "feeds/nikki" / nikki["path"]
+        path = self.project / "feeds/nikki/mihomo-meta/Makefile"
         drifted = path.read_text().replace("PKG_BUILD_PARALLEL:=1", "PKG_BUILD_PARALLEL:=0")
         self.assertNotEqual(drifted, path.read_text())
         path.write_text(drifted)

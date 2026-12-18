@@ -33,7 +33,7 @@ sh scripts/validate-rc01-honk-kernel.sh "$kernel_dir/.config" "$kernel_dir/vmlin
 ## 上游同步与本地覆盖
 
 - 同步前运行 `sh scripts/check-rc01-upstream.sh [BASE_REF] [TARGET_REF]`，预筛无关板型提交并检查覆盖冲突。
-- 按 [`scripts/rc01-platform-sources.json`](scripts/rc01-platform-sources.json) 审查覆盖。严格保护以下四处：
+- 按 [`scripts/rc01-platform-sources.json`](scripts/rc01-platform-sources.json) 的 `local_overrides` 路径审查覆盖。严格保护以下四处：
   - `package/boot/uboot-tools/uboot-envtools/files/qualcommbe_ipq95xx`
   - `target/linux/qualcommbe/image/ipq95xx.mk`
   - `target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh`

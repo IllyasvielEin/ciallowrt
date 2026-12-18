@@ -1,11 +1,4 @@
 {
-  "schema": 2,
-  "integration": {
-    "mode": "upstream-merges-with-local-overrides",
-    "upstream_url": "https://github.com/VIKINGYFY/immortalwrt",
-    "upstream_ref": "owrt",
-    "imported_head": "8207f64cbc57d12b11f78ddb5cd1ddac863f5b1a"
-  },
   "local_overrides": [
     {
       "id": "RC01-LAYOUT",
@@ -88,40 +81,8 @@
         "scripts/prepare-rc01.sh",
         "config/rc01/feeds.conf",
         "config/rc01/patches/golang/100-rc01-local-toolchain.patch",
-        "config/rc01/patches/packages/manifest.json",
         "defconfig/qualcommbe-rc01.config"
       ]
     }
-  ],
-  "kernel": {
-    "version": "6.18.67",
-    "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.67.tar.xz",
-    "sha256": "5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c"
-  },
-  "wireless": {
-    "version": "7.2",
-    "release": 78,
-    "sha256": "6ec76a4cb0988b5382b2fc5053610a56ada90b8ef6a5a4f2807cd433badb9454"
-  },
-  "ath12k_firmware": {
-    "url": "https://github.com/VIKINGYFY/ath12k-firmware-ddwrt.git",
-    "date": "2026-11-07",
-    "commit": "774f0ccab90cd587dd679e0c73c721f22fff8dc8",
-    "sha256": "173abc0f85206a728de168923d7dc53eb2da5b4ea4e251ba8a9fe9dca7667b96",
-    "release": 1,
-    "hw1": {
-      "fw_version": "0x10098b57",
-      "build_id": "WBE.1.0-02903",
-      "files": {
-        "amss.bin": {
-          "bytes": 8114240,
-          "sha256": "0faada4ea378bccacb22e66fad6feb4cf8d9fe9d9289bee1c350251835d65606"
-        },
-        "m3.bin": {
-          "bytes": 397964,
-          "sha256": "2591d725897f04000918166183dbd73139cc0297b60391b07d13f357c7b09be1"
-        }
-      }
-    }
-  }
+  ]
 }

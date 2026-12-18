@@ -1,11 +1,15 @@
 """Replay public backports maintenance patches."""
 from pathlib import Path
-import hashlib, subprocess, sys
+import hashlib, re, subprocess, sys
 root=Path(__file__).resolve().parents[2]; work=Path(sys.argv[2]).resolve(); work.mkdir(exist_ok=False)
 archive=Path(sys.argv[1])
-assert hashlib.sha256(archive.read_bytes()).hexdigest()=='6ec76a4cb0988b5382b2fc5053610a56ada90b8ef6a5a4f2807cd433badb9454'
+recipe = (root / "package/kernel/mac80211/Makefile").read_text()
+pins = dict(re.findall(r"^(PKG_SOURCE_VERSION|PKG_HASH):=(\S+)$", recipe, re.M))
+if hashlib.sha256(archive.read_bytes()).hexdigest() != pins["PKG_HASH"]:
+    raise SystemExit("backports archive does not match mac80211 PKG_HASH")
 subprocess.run(['tar','--zstd','-xf',str(archive),'-C',str(work)],check=True)
-source=work/'backports-7.2';count=0
+source = work / ("backports-" + pins["PKG_SOURCE_VERSION"])
+count = 0
 with (work/'replay.log').open('w') as log:
  for group in ['build','subsys','ath','ath5k','ath9k','ath10k','ath11k','ath12k','rt2x00','mt7601u','mwl','brcm','rtl']:
   d=root/'package/kernel/mac80211/patches'/group; series=d/'series'
