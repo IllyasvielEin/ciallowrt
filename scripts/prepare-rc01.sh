@@ -21,7 +21,7 @@ cp config/rc01/feeds.conf feeds.conf
 # New controlled patches are added here.
 rc01_patches='packages:config/rc01/patches/golang/100-rc01-local-toolchain.patch
 packages:config/rc01/patches/packages/100-tailscale-1.104.6.patch
-nikki:config/rc01/patches/packages/110-mihomo-1.19.34.patch
+nikki:config/rc01/patches/packages/110-mihomo-1.19.35.patch
 daeuniverse:config/rc01/patches/honk/100-rc01-honk-source.patch'
 
 for entry in $rc01_patches; do

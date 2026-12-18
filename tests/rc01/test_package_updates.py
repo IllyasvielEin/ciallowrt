@@ -60,7 +60,7 @@ class PinnedFeeds(unittest.TestCase):
                 patch = (PATCHES / "packages" / item["patch"]).read_text()
                 self.assertIn(f"--- a/{item['path']}\n", patch)
                 added = {line[1:].split(":=", 1)[0]: line[1:].split(":=", 1)[1]
-                         for line in patch.splitlines() if line.startswith("+") and ":=" in line}
+                         for line in patch.splitlines() if line[:1] in (" ", "+") and ":=" in line}
                 self.assertEqual(added["PKG_VERSION"], item["version"])
                 key = "PKG_HASH" if item["feed"] == "packages" else "PKG_MIRROR_HASH"
                 self.assertEqual(added[key], item["source_sha256"])

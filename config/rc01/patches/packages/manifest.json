@@ -20,18 +20,18 @@
       "feed": "nikki",
       "feed_revision": "2f47af550bc2562f103b4966f494e456b0e0b931",
       "path": "mihomo-meta/Makefile",
-      "patch": "110-mihomo-1.19.34.patch",
-      "version": "1.19.34",
-      "source_commit": "0455d0d28c4526937380505153e65a843d8612e8",
+      "patch": "110-mihomo-1.19.35.patch",
+      "version": "1.19.35",
+      "source_commit": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
       "source_url": "https://github.com/MetaCubeX/mihomo.git",
-      "source_sha256": "5ef52ba261e872e99658422165d0c0a9fbebcf3366c9544ac8da813933e3d245",
-      "source_epoch": 1794376419,
-      "released": "2026-11-11",
+      "source_sha256": "09bcb460cd46d3bd21aba7b5bad6e420655d196696e36ff3c4b261ece2053df9",
+      "source_epoch": 1797006900,
+      "released": "2026-12-12",
       "go": "1.20",
-      "applied_sha256": "dc9f5d1c78bfd736f0739119fd22ca139117330f7f3bb4098278adef0db53aef",
-      "go_mod_sha256": "83ca6bf0ac01be6e27d867bce5e2cd88545e0109569f80918943a1a74ffae2cf",
-      "source_archive": "mihomo-meta-1.19.34.tar.gz",
-      "source_hash_method": "OpenWrt dl_tar_pack: umask 022, git core.abbrev 8, commit epoch, sorted tar uid/gid 0, gzip -n; cross-checked with dl_github_archive.py"
+      "applied_sha256": "243a90c080620996eafecd4b1390c519b0ec7ab9b6fff1a7e8db65a6b6e7eb40",
+      "go_mod_sha256": "bff3a326039935c835d3c19716fd561255f077ee2d0075030adb1549129a3d05",
+      "source_archive": "mihomo-meta-1.19.35.tar.gz",
+      "source_hash_method": "OpenWrt dl_tar_pack: matches OpenWrt-nikki v1.27.0 (d529d348b3), commit epoch 1797006900"
     }
   ]
 }
