@@ -233,6 +233,8 @@ int main(void) {
         records = ''.join(record(hal, name) for name in (
             'ath12k_buffer_addr', 'hal_reo_cmd_type', 'hal_reo_cmd_status', 'ath12k_hal_reo_cmd',
             'hal_reo_status_header'))
+        records += ''.join(record((ath / 'wifi7/hal.h').read_text(), name) for name in (
+            'hal_reo_status_flush_cache_err_code', 'hal_reo_status_flush_cache'))
         records += ''.join(record(desc, name) for name in (
             'hal_desc_header', 'hal_rx_mpdu_link_ptr', 'hal_rx_reo_queue_ext',
             'hal_rx_reo_queue_1k', 'hal_rx_reo_queue'))
@@ -243,13 +245,15 @@ int main(void) {
                            for name in ('FLG_NEED_STATUS', 'FLG_FLUSH_FWD_ALL_MPDUS',
                                         'FLG_FLUSH_QUEUE_1K_DESC', 'UPD0_VLD',
                                         'UPD0_BA_WINDOW_SIZE', 'UPD0_SSN', 'UPD1_VLD'))
+        records += macro((ath / 'dp.h').read_text(), 'DP_REO_CMD_RING_SIZE')
         records += macro(hal, 'HAL_DESC_REO_NON_QOS_TID')
         records += ''.join(macro(rx, 'ATH12K_DP_RX_REO_DESC_FREE_' + name)
                            for name in ('THRES', 'TIMEOUT_MS'))
         source = (ath / 'dp_rx.c').read_text()
         functions = ''.join(declaration(source, name) for name in (
             'ath12k_dp_init_rx_tid_rxq', 'ath12k_dp_rx_tid_cleanup', 'ath12k_dp_reo_cmd_free',
-            'ath12k_dp_rx_tid_del_func', 'ath12k_dp_mark_tid_as_inactive',
+            'ath12k_dp_rx_reo_cmd_list_cleanup', 'ath12k_dp_rx_tid_del_func',
+            'ath12k_dp_mark_tid_as_inactive',
             'ath12k_dp_prepare_reo_update_elem', 'ath12k_dp_rx_peer_tid_setup'))
         source = (ath / 'wifi7/dp_rx.c').read_text()
         functions += ''.join(declaration(source, name) for name in (
@@ -258,22 +262,23 @@ int main(void) {
             'ath12k_wifi7_dp_rx_peer_tid_delete', 'ath12k_wifi7_dp_rx_process_reo_status'))
         harness = (Path(__file__).parent / 'wireless_reo_flush_harness.c').read_text()
         harness = harness.replace('#include "reo-records.inc"', records)
-        cases = [(case,) for case in ('flush', 'resume', 'track', 'free', 'setup', 'wrap',
-                                      'window')]
+        cases = [(case,) for case in ('controller', 'flush', 'resume', 'track', 'free', 'setup', 'wrap',
+                                      'drain', 'window')]
         self.compile_run(harness.replace('#include "reo-functions.inc"', functions), cases)
         # Negative controls: a single base flush, the unconditional 1K flag,
         # a fail-open completion, an untracked status request, an unconfirmed
         # delete-time window and a NON_QOS window rewrite must each be rejected.
         loop = 'while (rx_tid->flush_tail_done + line < total) {'
         window = 'rx_tid->tid != HAL_DESC_REO_NON_QOS_TID && rx_tid->ba_win_sz > 256'
-        closed = 'status != HAL_REO_CMD_SUCCESS && status != HAL_REO_CMD_DRAIN) {'
-        owned = 'if (!cb)\n\t\tcmd->flag &= ~HAL_REO_CMD_FLG_NEED_STATUS;'
+        closed = 'failed && status != HAL_REO_CMD_DRAIN) {'
+        owned = 'cmd->flag &= ~HAL_REO_CMD_FLG_NEED_STATUS;'
+        controller = 'reo_status.u.flush_cache.cache_controller_flush_status_err)'
         confirm = 'cmd.upd0 |= HAL_REO_CMD_UPD0_BA_WINDOW_SIZE;'
         qos_only = 'if (rx_tid->tid != HAL_DESC_REO_NON_QOS_TID) {\n\t\tcmd.upd0 |='
         for old, new, case in ((loop, 'while (false) {', 'flush'),
                                (window, 'rx_tid->tid != HAL_DESC_REO_NON_QOS_TID', 'flush'),
                                (closed, 'false) {', 'free'), (owned, '', 'wrap'),
-                               (confirm, '', 'window'),
+                               (controller, 'false)', 'controller'), (confirm, '', 'window'),
                                (qos_only, 'if (true) {\n\t\tcmd.upd0 |=', 'window')):
             self.assertEqual(functions.count(old), 1)
             mutant = functions.replace(old, new)

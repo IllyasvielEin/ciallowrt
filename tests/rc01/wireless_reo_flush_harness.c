@@ -59,9 +59,21 @@ enum { HAL_REO_GET_QUEUE_STATS_STATUS = 1, HAL_REO_FLUSH_QUEUE_STATUS, HAL_REO_F
  HAL_REO_UNBLOCK_CACHE_STATUS, HAL_REO_FLUSH_TIMEOUT_LIST_STATUS,
  HAL_REO_DESCRIPTOR_THRESHOLD_REACHED_STATUS, HAL_REO_UPDATE_RX_REO_QUEUE_STATUS };
 enum hal_pn_type { HAL_PN_TYPE_NONE };
+typedef unsigned refcount_t;
+#define refcount_set(p, v) (*(p) = (v))
+#define refcount_inc(p) assert((*(p))++ > 0)
+#define refcount_dec_and_test(p) (assert(*(p)), --*(p) == 0)
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define __set_bit(i, ids) ((ids)[i] = true)
+#define __clear_bit(i, ids) ((ids)[i] = false)
+static unsigned find_first_zero_bit(bool *ids, unsigned n) {
+ unsigned i = 0; while (i < n && ids[i]) i++; return i;
+}
 struct ath12k_dp;
 #include "reo-records.inc"
-struct hal_reo_status { struct hal_reo_status_header uniform_hdr; };
+struct hal_reo_status { struct hal_reo_status_header uniform_hdr;
+ union { struct hal_reo_status_flush_cache flush_cache; } u; };
 struct hal_srng { int id, lock; };
 struct hal_ops { u16 (*reo_status_dec_tlv_hdr)(void *tlv, void **desc); };
 struct ath12k_hal { struct hal_srng srng_list[2]; const struct hal_ops *ops; };
@@ -70,6 +82,7 @@ struct hw_params { bool dp_primary_link_only, reoq_lut_support; };
 struct lut { void *vaddr; };
 struct ath12k_base { struct ath12k_dp *dp; struct ath12k_hal hal; const struct hw_params *hw_params; int dev; };
 struct ath12k_dp { struct ath12k_base *ab; struct ath12k_hal *hal; struct dp_srng reo_cmd_ring, reo_status_ring;
+ bool reo_cmd_ids[DP_REO_CMD_RING_SIZE];
  int dp_lock, reo_rxq_flush_lock, reo_cmd_lock; struct lut reoq_lut, ml_reoq_lut;
  struct list_head reo_cmd_list, reo_cmd_update_rx_queue_list, reo_cmd_cache_flush_list;
  int reo_cmd_cache_flush_count; };
@@ -81,17 +94,14 @@ struct ath12k_dp_link_peer { int peer_id; bool mlo, primary_link; u16 ml_id;
  u32 rx_tid_active_bitmask; struct ath12k_dp_peer *dp_peer; };
 #define ath12k_ab_to_dp(a) ((a)->dp)
 
-/* Command ring model. As on the device, CMD_NUMBER is the number written
- * into each of the 256 ring slots at init (DP_REO_CMD_RING_SIZE), so it
- * repeats every 256 commands. Commands execute in ring order; one with
- * NEED_STATUS appends a status that waits until the status ring is reaped.
- * Commands whose index is set in reject_mask fail. */
-#define RING 256
+/* The HAL encodes the provided command ID independently of the ring slot.
+ * Commands with NEED_STATUS append a response for deferred delivery. */
 #define MAX_CMDS 64
 static struct { int type; u32 lo, hi, flag, upd0, upd1; u16 win; int lock_held, num; } sent[MAX_CMDS];
-static int nsent, ring_slots = 1000, cmd_seq, zero_cmd_num;
+static int nsent, ring_slots = 1000, zero_cmd_num;
 static u64 reject_mask;
-struct fake_status { u16 tag, num; enum hal_reo_cmd_status status; };
+struct fake_status { u16 tag, num; enum hal_reo_cmd_status status;
+ struct hal_reo_status_flush_cache flush; };
 static struct fake_status statq[MAX_CMDS];
 static int nstat, nstat_read;
 /* BA window of a modelled REO queue descriptor, changed only by an UPDATE
@@ -107,7 +117,7 @@ static int ath12k_wifi7_hal_reo_cmd_send(struct ath12k_base *b, struct hal_srng 
  if (!ring_slots) return -ENOBUFS;
  ring_slots--;
  assert(nsent < MAX_CMDS);
- int num = cmd_seq++ % RING + 1;
+ int num = cmd->cmd_num;
  enum hal_reo_cmd_status st = reject_mask & (1ULL << nsent) ? HAL_REO_CMD_FAILED : HAL_REO_CMD_SUCCESS;
  sent[nsent].type = type; sent[nsent].lo = cmd->addr_lo; sent[nsent].hi = cmd->addr_hi;
  sent[nsent].flag = cmd->flag; sent[nsent].upd0 = cmd->upd0; sent[nsent].upd1 = cmd->upd1;
@@ -137,6 +147,7 @@ static const struct hal_ops hal_ops = { .reo_status_dec_tlv_hdr = dec_tlv };
 static void fake_parse(void *d, struct hal_reo_status *s) {
  s->uniform_hdr.cmd_num = ((struct fake_status *)d)->num;
  s->uniform_hdr.cmd_status = ((struct fake_status *)d)->status;
+ s->u.flush_cache = ((struct fake_status *)d)->flush;
 }
 #define ath12k_wifi7_hal_reo_status_queue_stats(a, d, s) fake_parse(d, s)
 #define ath12k_wifi7_hal_reo_flush_queue_status(a, d, s) fake_parse(d, s)
@@ -176,14 +187,14 @@ static const u32 F_STATUS = HAL_REO_CMD_FLG_NEED_STATUS, F_FWD = HAL_REO_CMD_FLG
 #define BASE 0xfffffc00ULL /* +0x400 crosses 4 GiB */
 static void reset(void) {
  nsent = 0; ring_slots = 1000; zero_cmd_num = 0; fail_alloc_at = 0; alloc_calls = 0;
- warnings = 0; unmaps = 0; cmd_seq = 0; reject_mask = 0; nstat = nstat_read = 0; hwq.win = -1;
- struct ath12k_dp_rx_reo_cmd *c, *t;
- list_for_each_entry_safe(c, t, &dp.reo_cmd_list, list) { list_del(&c->list); harness_free(c); }
+ ath12k_dp_rx_reo_cmd_list_cleanup(&ab);
+ warnings = 0; unmaps = 0; reject_mask = 0; nstat = nstat_read = 0; hwq.win = -1;
+ for (int i = 0; i < DP_REO_CMD_RING_SIZE; i++) assert(!dp.reo_cmd_ids[i]);
  assert(!dp.dp_lock && !dp.reo_cmd_lock && !dp.reo_rxq_flush_lock);
 }
 static struct ath12k_dp_rx_tid_rxq queue(u8 tid, u32 size, u16 win) {
  struct ath12k_dp_rx_tid_rxq q = { .tid = tid, .ba_win_sz = win,
-  .qbuf = { .vaddr = (void *)1, .paddr_aligned = BASE, .size = size } };
+  .qbuf = { .paddr_aligned = BASE, .size = size } };
  return q;
 }
 static void check_sequence(u32 size, u32 final_flag) {
@@ -191,7 +202,7 @@ static void check_sequence(u32 size, u32 final_flag) {
  assert(nsent == (int)lines);
  for (u32 i = 0; i + 1 < lines; i++) {
   u64 a = BASE + size - 128 * (i + 1);
-  assert(sent[i].type == HAL_REO_CMD_FLUSH_CACHE && sent[i].flag == 0);
+  assert(sent[i].type == HAL_REO_CMD_FLUSH_CACHE && sent[i].flag == F_STATUS && sent[i].lock_held);
   assert(sent[i].lo == lower_32_bits(a) && sent[i].hi == upper_32_bits(a));
  }
  assert(sent[lines - 1].lo == lower_32_bits(BASE) && sent[lines - 1].hi == 0);
@@ -219,7 +230,33 @@ static struct ath12k_dp_rx_tid *window_queue(u16 win) {
 int main(int argc, char **argv) {
  dp.ab = &ab; ab.hal.ops = &hal_ops; dp.hal = &ab.hal;
  assert(argc == 2);
- if (!strcmp(argv[1], "flush")) {
+ if (!strcmp(argv[1], "controller")) {
+  /* A clean base status cannot vouch for a dirty extension line. */
+  for (int error = 0; error <= 4; error++) {
+   reset();
+   int before = outstanding;
+   struct ath12k_dp_rx_tid_rxq q = queue(3, 1536, 1024);
+   q.qbuf.vaddr = harness_alloc(1);
+   if (!error) reject_mask = 1ULL << 4;
+   dp.reo_cmd_cache_flush_count = ATH12K_DP_RX_REO_DESC_FREE_THRES;
+   ath12k_dp_rx_tid_del_func(&dp, &q, HAL_REO_CMD_SUCCESS);
+   assert(nstat == 12 && statq[11].status == HAL_REO_CMD_SUCCESS);
+   statq[4].flush.err_detected = error == 4;
+   statq[4].flush.cache_controller_flush_status_err = error & 3;
+   /* Busy precedes the base. Deliver a locked-line error after the base. */
+   if (error == 2) {
+    struct fake_status last = statq[4];
+    statq[4] = statq[11]; statq[11] = last;
+   }
+   nstat = 11;
+   ath12k_wifi7_dp_rx_process_reo_status(&dp);
+   assert(!unmaps && !warnings && list_count(&dp.reo_cmd_list) == 1);
+   nstat = 12;
+   ath12k_wifi7_dp_rx_process_reo_status(&dp);
+   assert(!unmaps && outstanding == before + 1 && warnings == 1);
+   harness_free(q.qbuf.vaddr);
+  }
+ } else if (!strcmp(argv[1], "flush")) {
   static const struct { u16 win; bool big; } wins[] = { {1, 0}, {64, 0}, {256, 0}, {257, 1}, {1024, 1} };
   for (unsigned i = 0; i < sizeof(wins) / sizeof(wins[0]); i++) {
    reset();
@@ -227,11 +264,13 @@ int main(int argc, char **argv) {
    assert(ath12k_wifi7_dp_reo_cache_flush(&ab, &q) == 0);
    check_sequence(1536, F_STATUS | F_FWD | (wins[i].big ? F_1K : 0));
    assert(sent[0].lo == 0x180 && sent[0].hi == 1 && sent[10].lo == 0xfffffc80 && sent[10].hi == 0);
-   assert(list_count(&dp.reo_cmd_list) == 1);
-   struct ath12k_dp_rx_reo_cmd *c = list_entry(dp.reo_cmd_list.next, struct ath12k_dp_rx_reo_cmd, list);
-   assert(c->handler == ath12k_dp_reo_cmd_free && c->cmd_num == sent[nsent - 1].num);
-   assert(nstat == 1 && statq[0].num == c->cmd_num); /* prefixes request no status */
-   assert(c->data.qbuf.size == 1536 && q.qbuf.size == 1536);
+   assert(nstat == 12 && list_count(&dp.reo_cmd_list) == 12);
+   struct ath12k_dp_rx_reo_cmd *c;
+   int k = 0;
+   list_for_each_entry(c, &dp.reo_cmd_list, list) {
+    assert(c->handler == ath12k_dp_reo_cmd_free && c->cmd_num == statq[k++].num);
+    assert(c->data.qbuf.size == 1536 && q.qbuf.size == 1536);
+   }
   }
   reset();
   struct ath12k_dp_rx_tid_rxq q = queue(HAL_DESC_REO_NON_QOS_TID, 128, 1024);
@@ -245,14 +284,14 @@ int main(int argc, char **argv) {
    int calls = flush_to_end(&q);
    assert(calls == (slots < 12 ? 2 : 1));
    check_sequence(1536, F_STATUS | F_FWD | F_1K);
-   assert(q.qbuf.size == 1536 && list_count(&dp.reo_cmd_list) == 1);
+   assert(q.qbuf.size == 1536 && list_count(&dp.reo_cmd_list) == 12);
   }
   /* tracking entry allocation fails after all prefixes were queued */
   reset();
   struct ath12k_dp_rx_tid_rxq q = queue(3, 1536, 64);
-  fail_alloc_at = 1;
+  fail_alloc_at = 12;
   assert(ath12k_wifi7_dp_reo_cache_flush(&ab, &q) == -ENOMEM);
-  assert(nsent == 11 && list_count(&dp.reo_cmd_list) == 0);
+  assert(nsent == 11 && list_count(&dp.reo_cmd_list) == 11);
   assert(ath12k_wifi7_dp_reo_cache_flush(&ab, &q) == 0);
   check_sequence(1536, F_STATUS | F_FWD);
  } else if (!strcmp(argv[1], "track")) {
@@ -317,26 +356,38 @@ int main(int argc, char **argv) {
   q2.qbuf.vaddr = harness_alloc(1);
   ath12k_dp_rx_tid_del_func(&dp, &q2, HAL_REO_CMD_SUCCESS);
   assert(nsent == 5 && dp.reo_cmd_cache_flush_count == 2);
+  ath12k_wifi7_dp_rx_process_reo_status(&dp);
+  assert(!unmaps && !list_count(&dp.reo_cmd_list));
   ring_slots = 1000;
   jiffies += ATH12K_DP_RX_REO_DESC_FREE_TIMEOUT_MS + 1;
   struct ath12k_dp_rx_tid_rxq q3 = queue(5, 128, 1);
   q3.qbuf.vaddr = harness_alloc(1);
   ath12k_dp_rx_tid_del_func(&dp, &q3, HAL_REO_CMD_SUCCESS);
   /* first entry resumes at its cursor, second (128 B) is base only, third is young */
-  assert(nsent == 13 && dp.reo_cmd_cache_flush_count == 1 && list_count(&dp.reo_cmd_list) == 2);
+  assert(nsent == 13 && dp.reo_cmd_cache_flush_count == 1 && list_count(&dp.reo_cmd_list) == 8);
   for (int i = 0; i + 1 < 12; i++) assert(sent[i].lo == lower_32_bits(BASE + 1536 - 128 * (i + 1)));
   assert(sent[11].lo == lower_32_bits(BASE) && sent[11].flag == (F_STATUS | F_FWD));
   assert(sent[12].lo == lower_32_bits(BASE));
   /* status completions release each descriptor exactly once */
-  struct ath12k_dp_rx_reo_cmd *c, *t;
-  list_for_each_entry_safe(c, t, &dp.reo_cmd_list, list) {
-   list_del(&c->list); c->handler(&dp, &c->data, HAL_REO_CMD_SUCCESS); harness_free(c);
-  }
+  ath12k_wifi7_dp_rx_process_reo_status(&dp);
   assert(unmaps == 2 && unmap_size == 128);
   struct ath12k_dp_rx_tid_rxq q4 = queue(6, 1536, 1);
   q4.qbuf.vaddr = harness_alloc(1);
   ath12k_dp_rx_tid_del_func(&dp, &q4, HAL_REO_CMD_DRAIN);
   assert(unmaps == 3 && unmap_size == 1536 && !q4.qbuf.vaddr);
+ } else if (!strcmp(argv[1], "drain")) {
+  for (int slots = 0; slots <= 12; slots++) {
+   reset();
+   int before = outstanding;
+   struct ath12k_dp_rx_tid_rxq q = queue(3, 1536, 64);
+   q.qbuf.vaddr = harness_alloc(1);
+   dp.reo_cmd_cache_flush_count = ATH12K_DP_RX_REO_DESC_FREE_THRES;
+   ring_slots = slots;
+   ath12k_dp_rx_tid_del_func(&dp, &q, HAL_REO_CMD_SUCCESS);
+   assert(nsent == slots && !unmaps);
+   ath12k_dp_rx_reo_cmd_list_cleanup(&ab);
+   assert(unmaps == 1 && unmap_size == 1536 && outstanding == before);
+  }
  } else if (!strcmp(argv[1], "setup")) {
   struct ath12k ar = { .ab = &ab };
   static struct ath12k_dp_peer dp_peer;
@@ -381,24 +432,25 @@ int main(int argc, char **argv) {
   assert(ath12k_dp_rx_peer_tid_setup(&ar, NULL, 0, 3, 1, 0, HAL_PN_TYPE_NONE) == 0);
   assert(outstanding == before && list_count(&dp.reo_cmd_update_rx_queue_list) == 2);
  } else if (!strcmp(argv[1], "wrap")) {
-  /* An untracked BA update, then 244 commands, then a retired queue whose
-   * final flush wraps onto the BA update's slot while its status is still
-   * unreaped. Only the final flush's own status may free the descriptor. */
+  /* A full ID space stalls submission, even when the hardware has slots.
+   * Untracked updates cannot consume a retirement status. */
   for (int ok = 0; ok < 2; ok++) {
    reset();
    struct ath12k_dp_rx_tid *t = window_queue(64);
    assert(ath12k_wifi7_peer_rx_tid_reo_update(&dp, &wlink, t, 1024, 0, false) == 0);
-   cmd_seq = RING - 11;
+   memset(dp.reo_cmd_ids, true, sizeof(dp.reo_cmd_ids));
    struct ath12k_dp_rx_tid_rxq q;
    ath12k_dp_init_rx_tid_rxq(&q, t, false);
    reject_mask = ok ? 0 : 1ULL << 12;
-   assert(ath12k_wifi7_dp_reo_cache_flush(&ab, &q) == 0);
-   assert(nsent == 13 && sent[12].num == sent[0].num && (sent[12].flag & F_1K));
+   assert(ath12k_wifi7_dp_reo_cache_flush(&ab, &q) == -ENOBUFS && nsent == 1);
+   memset(dp.reo_cmd_ids, false, sizeof(dp.reo_cmd_ids));
+   dp.reo_cmd_cache_flush_count = ATH12K_DP_RX_REO_DESC_FREE_THRES;
+   ath12k_dp_rx_tid_del_func(&dp, &q, HAL_REO_CMD_SUCCESS);
+   assert(nsent == 13 && sent[12].num != sent[0].num && (sent[12].flag & F_1K));
    ath12k_wifi7_dp_rx_process_reo_status(&dp);
    assert(nstat_read == nstat && list_count(&dp.reo_cmd_list) == 0);
    assert(unmaps == ok && warnings == !ok);
-   /* the BA update asked for no status; the flush's status was the only one */
-   assert(sent[0].flag == 0 && nstat == 1 && statq[0].num == sent[12].num);
+   assert(sent[0].flag == 0 && nstat == 12 && statq[11].num == sent[12].num);
    if (!ok) harness_free(t->qbuf.vaddr);
   }
  } else if (!strcmp(argv[1], "window")) {

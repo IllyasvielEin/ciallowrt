@@ -839,7 +839,7 @@ diff --git a/drivers/net/wireless/ath/ath12k/wmi.c b/drivers/net/wireless/ath/at
  
  	return 0;
  }
-@@ -7055,96 +7066,63 @@
+@@ -7055,96 +7066,56 @@
  
  static int ath12k_reg_chan_list_event(struct ath12k_base *ab, struct sk_buff *skb)
  {
@@ -951,14 +951,14 @@ diff --git a/drivers/net/wireless/ath/ath12k/wmi.c b/drivers/net/wireless/ath/at
 +		goto unlock;
 +	}
 +	if (ret)
-+		goto failed;
++		goto complete;
 +	idx = info->phy_id;
 +	ret = ath12k_reg_validate_reg_info(ab, info);
 +	if (ret != ATH12K_REG_STATUS_VALID) {
 +		if (info->status_code != REG_SET_CC_STATUS_PASS ||
 +		    ret == ATH12K_REG_STATUS_FALLBACK) {
 +			ret = -EINVAL;
-+			goto failed;
++			goto complete;
 +		}
 +		ret = 0;
 +		goto complete;
@@ -968,13 +968,6 @@ diff --git a/drivers/net/wireless/ath/ath12k/wmi.c b/drivers/net/wireless/ath/at
 +	ret = ath12k_reg_handle_chan_list(ab, info, WMI_VDEV_TYPE_UNSPEC,
 +					  IEEE80211_REG_UNSET_AP, &old_regd);
 +	info = NULL; /* container owns it even if the builder failed */
-+	if (ret)
-+		goto failed;
-+	goto complete;
-+failed:
-+	/* Exported helper takes base_lock, so perform invalidation outside. */
-+	if (info)
-+		idx = info->phy_id;
 +complete:
 +	if (idx < ab->num_radios) {
 +		ar = ab->pdevs[idx].ar;
