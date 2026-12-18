@@ -62,7 +62,6 @@
       "paths": [
         "package/kernel/mac80211/patches/ath12k/918-rc01-protect-pre-start-mlo-borrowers.patch",
         "package/kernel/mac80211/patches/ath12k/920-ath12k-stop-group-work-before-memory-release.patch",
-        "package/kernel/mac80211/patches/ath12k/921-rc01-quiesce-pci-qmi-failure-before-powerdown.patch",
         "package/kernel/mac80211/patches/ath12k/922-rc01-preserve-regulatory-request-order.patch",
         "package/kernel/mac80211/patches/ath12k/923-ath12k-regulatory-lifetime-and-publication.patch",
         "package/kernel/mac80211/patches/ath12k/924-01-ath12k-put-group-ref-on-hash-init-failure.patch",
