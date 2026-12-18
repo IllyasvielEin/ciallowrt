@@ -342,7 +342,7 @@ class CompiledGoTests(unittest.TestCase):
                                 env=clean_environ() | {"GITHUB_REPOSITORY": "private-fixture-owner/custom-name"},
                                 capture_output=True, text=True, check=True)
         metadata = dict(line.split("=", 1) for line in result.stdout.splitlines())
-        self.assertEqual(metadata["repository"], "immortalwrt-viking")
+        self.assertEqual(metadata["repository"], "ciallowrt")
         self.assertRegex(metadata["source_commit"], r"^[0-9a-f]{40}$")
         self.assertNotIn("private-fixture-owner", result.stdout)
 

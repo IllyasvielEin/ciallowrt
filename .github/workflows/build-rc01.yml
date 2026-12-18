@@ -1,4 +1,4 @@
-name: Build Xiaomi RC01 DHCP complete firmware
+name: Build CialloWrt RC01 firmware
 
 on:
   workflow_dispatch:
@@ -323,7 +323,7 @@ jobs:
           cp -a config/rc01/patches "$TARGET_DIR/rc01-patches"
           cp files/etc/uci-defaults/89-rc01-bypass "$TARGET_DIR/rc01-network-defaults.sh"
           {
-            echo "repository=immortalwrt-viking"
+            echo "repository=ciallowrt"
             echo "source_commit=$(git rev-parse HEAD)"
             echo "source_tree=$(git rev-parse 'HEAD^{tree}')"
             python3 -B scripts/rc01-source-metadata.py --summary "$TARGET_DIR/rc01-source-metadata.json"
