@@ -269,9 +269,3 @@ msgstr ""
 #: package/emortal/luci-app-router-tool/htdocs/luci-static/resources/tools/router-tool.js:501
 msgid "Wireless standard"
 msgstr ""
-
-msgid "Automatic routed presets"
-msgstr ""
-
-msgid "Apply main-router or sub-router presets automatically. Disable for a manually configured bypass router; platform acceleration defaults remain available."
-msgstr ""

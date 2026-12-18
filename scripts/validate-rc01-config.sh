@@ -24,7 +24,7 @@ for symbol in \
 	CONFIG_KERNEL_DEBUG_INFO \
 	CONFIG_PACKAGE_fdt-utils CONFIG_PACKAGE_uboot-envtools \
 	CONFIG_PACKAGE_mihomo-meta CONFIG_PACKAGE_nikki CONFIG_PACKAGE_luci-app-nikki \
-	CONFIG_PACKAGE_luci-app-router-tool CONFIG_PACKAGE_luci-app-rc01 \
+	CONFIG_PACKAGE_luci-app-rc01 \
 	CONFIG_LUCI_LANG_zh_Hans CONFIG_PACKAGE_luci-i18n-rc01-zh-cn \
 	CONFIG_PACKAGE_luci-app-rc01-rgb CONFIG_PACKAGE_luci-i18n-rc01-rgb-zh-cn \
 	CONFIG_PACKAGE_luci-i18n-base-zh-cn CONFIG_PACKAGE_luci-i18n-nikki-zh-cn \
@@ -60,6 +60,7 @@ grep -Fqx 'CONFIG_FEED_nikki=m' "$config" || { echo 'Do not mix the Nikki releas
 grep -Fqx 'CONFIG_FEED_daeuniverse=m' "$config" || { echo 'Do not mix the daeuniverse binary feed into this source build' >&2; exit 1; }
 
 for package in \
+	luci-app-router-tool luci-i18n-router-tool-zh-cn \
 	mihomo-alpha sing-box luci-app-homeproxy luci-app-openclash \
 	luci-app-passwall luci-app-passwall2 \
 	dae daed daed-geoip daed-geosite luci-app-dae luci-app-daed luci-app-daede luci-i18n-daed-zh-cn \

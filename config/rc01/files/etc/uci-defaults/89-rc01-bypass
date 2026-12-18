@@ -26,8 +26,6 @@ EOF
 fi
 
 uci -q batch <<'EOF'
-set router-tool.main=settings
-set router-tool.main.auto_network='0'
 set network.lan.device='br-lan'
 set network.lan.hostname='RC01'
 set system.@system[0].hostname='RC01'
@@ -55,7 +53,6 @@ add_list uhttpd.main.listen_https='0.0.0.0:443'
 add_list uhttpd.main.listen_https='[::]:443'
 set uhttpd.main.redirect_https='0'
 set uhttpd.defaults.commonname='RC01'
-commit router-tool
 commit network
 commit dhcp
 commit system

@@ -569,7 +569,7 @@ export function collect(root, uci, cache) {
 			dae_enabled: enabled(read('dae', 'config', 'enabled')),
 			honk_installed: executable(root + '/usr/bin/honk-core'),
 			honk_enabled: enabled(read('honk', 'config', 'enabled')),
-			automatic_network: read('router-tool', 'main', 'auto_network') != '0', offload: firewall }
+			offload: firewall }
 	};
 }
 
@@ -611,7 +611,6 @@ export function assess(state, target) {
 		check('proxy-installed', state.proxy.nikki_installed ? 'ok' : 'error', 'Requested proxy core is installed');
 		check('other-proxy', length(filter(proxies, name => name != target && (running[name] || state.proxy[name + '_enabled']))) ? 'error' : 'ok',
 			'Stop and disable the other proxy before switching');
-		check('network-owner', state.proxy.automatic_network ? 'warn' : 'ok', 'Bypass networking should remain manually managed');
 		let offload = state.proxy.offload;
 		check('offload-baseline', !offload.available || offload.software || offload.hardware ? 'warn' : 'ok',
 			'Validate the proxy with flow offload disabled before testing acceleration coexistence');

@@ -20,7 +20,6 @@ class StatusFixture(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.config = {
-            "router-tool": {"main": {"auto_network": "0"}},
             "nikki": {"config": {"enabled": "0"}},
             "daed": {"config": {"enabled": "0"}},
             "dae": {"config": {"enabled": "0"}},
@@ -291,6 +290,8 @@ print(sprintf('%J', [ first, second ]));''')
     def test_nikki_preflight_needs_no_btf_and_state_has_no_dae_core_probe(self):
         result = self.run_status("nikki")
         self.assertTrue(result["result"]["passed"])
+        self.assertNotIn("network-owner", self.levels(result))
+        self.assertIn("offload-baseline", self.levels(result))
         self.assertNotIn("btf", self.levels(result))
         self.assertNotIn("btf", result["state"]["proxy"])
 

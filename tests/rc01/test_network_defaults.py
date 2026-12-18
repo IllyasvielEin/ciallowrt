@@ -111,14 +111,14 @@ class DHCPDefaultsTests(unittest.TestCase):
         self.assertEqual(state["network.lan.device"], "br-lan")
         self.assertEqual(state["network.lan.hostname"], "RC01")
 
-    def test_dhcp_client_does_not_enable_lan_server_wan_or_auto_presets(self):
+    def test_dhcp_client_does_not_enable_lan_server_wan_or_router_tool(self):
         state = self.apply_writes(self.run_defaults(), {})
         for option in ("dhcpv4", "dhcpv6", "ra", "ndp"):
             self.assertEqual(state[f"dhcp.lan.{option}"], "disabled")
         self.assertEqual(state["dhcp.lan.ignore"], "1")
         for interface in ("wan", "wan6"):
             self.assertEqual(state[f"network.{interface}.auto"], "0")
-        self.assertEqual(state["router-tool.main.auto_network"], "0")
+        self.assertFalse(any(key.startswith("router-tool.") for key in state))
 
     def test_inherited_dns_ttl_and_hijack_presets_are_removed(self):
         state = self.apply_writes(self.run_defaults(), {

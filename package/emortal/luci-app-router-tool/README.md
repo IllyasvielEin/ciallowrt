@@ -1,17 +1,5 @@
 # Wi-Fi factory settings
 
-## Manual network management
-
-Set `router-tool.main.auto_network='0'`, or disable **Automatic routed presets**
-in Network → Interfaces, to retain manual LAN/WAN, DHCP/RA and firewall-zone
-configuration. Platform offload/steering defaults still initialize once, and
-later explicit acceleration choices remain authoritative. Wireless defaults
-are independent. The default is `1`, preserving existing routed presets.
-
-This option does not convert a network to a bypass router or restore a previous
-snapshot. Set the address, services and port roles explicitly. Relay AP mode
-remains an explicit, separate mode switch.
-
 `wifi-scripts` creates the full wireless configuration when it first discovers a
 radio. OpenWRT-CI supplies its optional `WRT_SSID` and `WRT_WORD` inputs through
 the existing `/etc/config/router-tool` section:
@@ -50,9 +38,6 @@ network form. Checked and unchecked LuCI Apply compare the session's pending
 edits with the current values. This includes Apply from the pending changes
 dialog. A conflict leaves the draft available to review or revert. Disjoint
 edits from other sessions are preserved.
-In manual mode (`auto_network='0'`) with the relay AP disabled, Router Tool
-records no baseline and Apply follows standard LuCI behavior without
-cross-session conflict checks.
 
 Relay AP mode requests its management address from the upstream router. Use
 the assigned address to reconnect. Checked Apply restores the previous
@@ -72,3 +57,26 @@ intact.
 Regular runtime paths do not repair old snapshot formats. They still record new
 sections, restore AP settings, preserve manual edits, and resume interrupted
 configuration transactions. These operations are part of normal mode switching.
+
+## Boards with multiple uplinks
+
+Use separate device arguments in board.d, for example
+`ucidef_set_interfaces_lan_wan "lan0 lan1" "wan0" "wan1" "wan2"`.
+The interface pairs are `wan0` and `wan0_6`, `wan1` and `wan1_6`, etc.
+Multi-WAN route metrics start at 10 and increase by 10. To choose independent
+protocols, declare each link with `ucidef_set_interface_wan`, for example
+`ucidef_set_interface_wan "eth1" "dhcp" "wan0" 10` and
+`ucidef_set_interface_wan "eth2" "pppoe" "wan1" 20`.
+A single WAN keeps the `wan` and `wan6` interface names.
+A single argument containing several WAN ports still creates a bridge.
+
+The board description lists all physical WAN ports under `network.wan.ports`
+for the overview and names the logical networks in `network.wan.interfaces`.
+Each member carries `role=wan`. Both address
+families join the WAN firewall zone. The primary WAN determines the router
+preset and owns IPv6 relay service. Each uplink's first IPv4 lease participates
+in LAN conflict detection. Route metrics set preference. They do not perform
+health checks or load balancing.
+
+Disconnect redundant upstream cables before enabling AP mode. The AP bridge
+uses all declared Ethernet uplinks and could otherwise form a loop.

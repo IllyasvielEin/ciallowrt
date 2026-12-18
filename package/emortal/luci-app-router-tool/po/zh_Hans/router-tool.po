@@ -279,12 +279,6 @@ msgstr "无线未关联"
 msgid "Wireless standard"
 msgstr "无线制式"
 
-msgid "Automatic routed presets"
-msgstr "自动应用路由预设"
-
-msgid "Apply main-router or sub-router presets automatically. Disable for a manually configured bypass router; platform acceleration defaults remain available."
-msgstr "自动应用主路由或下级路由预设。手动配置旁路由时可关闭此项，平台加速默认设置仍可用。"
-
 #~ msgid "Possible 20/40 MHz coexistence limit"
 #~ msgstr "可能受 20/40 MHz 共存限制"
 

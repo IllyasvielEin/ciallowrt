@@ -85,9 +85,6 @@ msgstr "所选代理核心存在且可执行"
 msgid "Stop and disable the other proxy before switching"
 msgstr "切换前应停止并禁用另一个代理"
 
-msgid "Bypass networking should remain manually managed"
-msgstr "旁路由网络应保持手动管理"
-
 msgid "Validate the proxy with flow offload disabled before testing acceleration coexistence"
 msgstr "先在关闭 flow offload 的条件下验证代理，再测试与加速共存"
 

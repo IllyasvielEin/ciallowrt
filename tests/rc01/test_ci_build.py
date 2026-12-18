@@ -214,8 +214,13 @@ class ConfigValidation(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("dae", result.stdout)
 
-    def test_dae_daed_and_every_ui_or_btf_form_are_rejected(self):
-        for package in ("dae", "daed", "daed-geoip", "daed-geosite", "luci-app-dae", "luci-app-daed",
+    def test_router_tool_default_is_overridden(self):
+        base = (ROOT / "defconfig/qualcommbe-rc01.config").read_text().splitlines()
+        self.assertIn("# CONFIG_PACKAGE_luci-app-router-tool is not set", base)
+
+    def test_router_tool_dae_daed_and_every_ui_or_btf_form_are_rejected(self):
+        for package in ("luci-app-router-tool", "luci-i18n-router-tool-zh-cn",
+                        "dae", "daed", "daed-geoip", "daed-geosite", "luci-app-dae", "luci-app-daed",
                         "luci-app-daede", "luci-i18n-daed-zh-cn", "vmlinux-btf", "vmlinux-btf-builtin"):
             for value in ("y", "m"):
                 with self.subTest(package=package, value=value):
