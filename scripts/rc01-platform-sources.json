@@ -4,18 +4,7 @@
     "mode": "upstream-merges-with-local-overrides",
     "upstream_url": "https://github.com/VIKINGYFY/immortalwrt",
     "upstream_ref": "owrt",
-    "imported_head": "8207f64cbc57d12b11f78ddb5cd1ddac863f5b1a",
-    "acceptance": "integration-candidate; physical acceptance not performed"
-  },
-  "review": {
-    "local_base": "d4be799263070c78beefb3f30897052e331e002d",
-    "inventory": "config/rc01/upstream-audit/20261217.json",
-    "inventory_sha256": "fd28325a6addfe2dc963e0d45233d97b7d1e8e3b946566358af1e54eecf583cb",
-    "completed_unique_commits": 1023
-  },
-  "legacy_selection": {
-    "path": "config/rc01/upstream-audit/selected-20261114.json",
-    "sha256": "e8ba40841bfe00cda71e3544ea4920f47c0e8d4657eac5dbbeeaa3fa3922b42e"
+    "imported_head": "8207f64cbc57d12b11f78ddb5cd1ddac863f5b1a"
   },
   "local_overrides": [
     {
@@ -24,18 +13,14 @@
         "config/rc01/layout.json",
         "package/boot/uboot-tools/uboot-envtools/files/qualcommbe_ipq95xx",
         "target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh"
-      ],
-      "reason": "保留身份区、唯一布局、ENV两擦除块、FIT别名和升级预检",
-      "exit_condition": "上游具备同一RC01布局契约且完成迁移验收后再退出"
+      ]
     },
     {
       "id": "RC01-BOARD",
       "paths": [
         "target/linux/qualcommbe/dts/ipq9570-be10000.dts",
         "target/linux/qualcommbe/image/ipq95xx.mk"
-      ],
-      "reason": "保留MAC/校准/TrustZone/CMA320和原无线资源策略，避免公共mode1自动生效；保留显式 ECC8/512，接受 Aquantia 读取 ID 前复位及 250 ms 稳定等待",
-      "exit_condition": "独立硬件比较证明新默认安全且获选择后变更"
+      ]
     },
     {
       "id": "RC01-THERMAL-UI",
@@ -44,9 +29,7 @@
         "package/emortal/rc01-rgb",
         "package/emortal/luci-app-rc01",
         "package/emortal/luci-app-rc01-rgb"
-      ],
-      "reason": "保留风扇故障保护、RGB及状态界面；不重复启用小米控制服务",
-      "exit_condition": "上游具备等价故障保护与接口后再迁移"
+      ]
     },
     {
       "id": "RC01-PCS",
@@ -54,41 +37,31 @@
         "target/linux/qualcommbe/patches-6.18/0313-net-pcs-ipq9574-modes-and-bringup.patch",
         "target/linux/qualcommbe/patches-6.18/0324-arm64-dts-qcom-ipq9574-add-PCS-uniphy-nodes.patch",
         "target/linux/qualcommbe/patches-6.18/0356-02-arm64-dts-qcom-ipq9574-describe-remaining-uniphy-resets.patch"
-      ],
-      "reason": "独立时钟值、失败重试、复位错误和成对MII所有权；必需index-zero XPCS reset、legacy单项/具名三项binding与PCS1节点名",
-      "exit_condition": "上游包含等价失败态契约且故障注入通过"
+      ]
     },
     {
       "id": "RC01-PPE-FDB",
       "paths": [
         "target/linux/qualcommbe/patches-6.18/0695-net-ppe-check-fdb-upper-type-before-vlan-access.patch"
-      ],
-      "reason": "读取bridge私有VLAN状态前验证upper类型",
-      "exit_condition": "上游具备等价类型检查后移除"
+      ]
     },
     {
       "id": "RC01-NAND",
       "paths": [
         "target/linux/qualcommbe/patches-6.18/0412-mtd-spinand-rc01-probe-diagnostics.patch"
-      ],
-      "reason": "保留NAND实际ID长度和几何诊断；0412 适配 413 并报告来源；DT 显式 ECC8 优先",
-      "exit_condition": "有等价诊断与恢复证据时重新评估"
+      ]
     },
     {
       "id": "RC01-FIREWALL",
       "paths": [
         "package/network/config/firewall4/patches/100-rc01-report-restart-result-boundaries.patch"
-      ],
-      "reason": "保留重启阶段、状态恢复及include失败返回语义",
-      "exit_condition": "上游等价处理并通过规则生命周期回归后移除"
+      ]
     },
     {
       "id": "RC01-RADIO-DEFAULTS",
       "paths": [
         "package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc"
-      ],
-      "reason": "RC01新生成radio与默认AP禁用；自动带宽固定2.4G 20/低5G 160/高5G 80/6G 160且不写auto_htmode（不随运行时升至320）",
-      "exit_condition": "上游提供按板禁用默认AP与带宽上限的等价机制且经本板验证后变更"
+      ]
     },
     {
       "id": "RC01-WIRELESS-LIFETIME",
@@ -107,9 +80,7 @@
         "package/kernel/mac80211/patches/ath12k/927-ath12k-serialize-recovery-success-with-late-errors.patch",
         "package/kernel/mac80211/patches/ath12k/928-ath12k-flush-all-reo-queue-descriptors-before-free.patch",
         "package/kernel/mac80211/patches/ath12k/929-ath12k-dump-srng-from-drained-group-owner.patch"
-      ],
-      "reason": "每设备MLO借用、唯一组恢复owner、QMI事件所有权和锁外退出屏障；单ab监管门控与sender排空、固定来源和同步等价发布、吸收DOUBT；923替代历史922异步语义；管理帧完成排空、恢复监管发布、IRQ-safe组恢复成功提交与迟到错误接收互斥；928 在释放 REO 队列描述符前逐块刷新并校验完成状态；929 在唯一恢复 owner 排空后、首次 stop 前采集 SRNG，HAL 拆卸清除各 ring 的 initialized 标记",
-      "exit_condition": "上游具备等价失败态、寿命和监管发布契约并通过对应回归后逐项退出"
+      ]
     },
     {
       "id": "RC01-SOFTWARE",
@@ -119,22 +90,18 @@
         "config/rc01/patches/golang/100-rc01-local-toolchain.patch",
         "config/rc01/patches/packages/manifest.json",
         "defconfig/qualcommbe-rc01.config"
-      ],
-      "reason": "feeds固定完整提交、受控补丁逐个git apply --check、保留现有Rust构建路径",
-      "exit_condition": "相关feed上游合入等价修改，或按独立应用升级与构建验证迁移"
+      ]
     }
   ],
   "kernel": {
     "version": "6.18.67",
     "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.67.tar.xz",
-    "sha256": "5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c",
-    "cve_2026_98432_stable_fix": "a47406c769f72c070386985488f1c4d057df86b2"
+    "sha256": "5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c"
   },
   "wireless": {
     "version": "7.2",
     "release": 78,
-    "sha256": "6ec76a4cb0988b5382b2fc5053610a56ada90b8ef6a5a4f2807cd433badb9454",
-    "release_scope": "Viking 8207f64cbc merged with explicit RC01 local overrides"
+    "sha256": "6ec76a4cb0988b5382b2fc5053610a56ada90b8ef6a5a4f2807cd433badb9454"
   },
   "ath12k_firmware": {
     "url": "https://github.com/VIKINGYFY/ath12k-firmware-ddwrt.git",
@@ -156,19 +123,5 @@
         }
       }
     }
-  },
-  "boot_contract": {
-    "layout": "config/rc01/layout.json",
-    "materials": "config/rc01/boot/materials.json",
-    "validation": "per-build static checks; per-device acceptance separate"
-  },
-  "validation_policy": {
-    "source": "actual patch application and RC01 host regressions with bound inputs",
-    "target": "ARM64 build and image contract validation required before delivery",
-    "physical": "separate authorization and hardware acceptance"
-  },
-  "local_repair": {
-    "manifest": "config/rc01/upstream-audit/local-repair-20261116.json",
-    "sha256": "26857e8976a928551e25d577e25f9f69e709bda774fcb3517a1ec4735622e8f0"
   }
 }

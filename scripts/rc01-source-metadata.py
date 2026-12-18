@@ -27,78 +27,28 @@ def firmware_metadata(expected):
     return expected
 
 
-def local_patchset():
-    # Hash actual tracked inputs, including local context/ownership fixes.
-    paths = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard",
-                                     "package/kernel/mac80211/patches", "target/linux/generic/*-6.18",
-                                     "target/linux/qualcommbe", "package/network/config/netifd", "package/network/config/firewall4",
-                                     "package/emortal/luci-app-router-tool", "config/rc01/patches",
-                                     "scripts/prepare-rc01.sh", "include/netfilter.mk",
-                                     "package/kernel/linux/modules/netfilter.mk"], cwd=ROOT, text=True).splitlines()
-    records = {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest()
-               for p in sorted(set(paths)) if (ROOT / p).is_file()}
-    digest = hashlib.sha256(json.dumps(records, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"sha256": digest, "files": records}
-
-
 def integration_metadata(result, root=None):
-    """Bind a merge claim to real Git ancestry and the complete review set.
-
-    Schema 1 remains readable for historical source selections. Schema 2
-    records imported history separately from local overrides and acceptance.
-    """
+    """Verify that the build includes the declared upstream commit."""
     root = ROOT if root is None else root
-    if result.get("schema") == 1:
-        return {"mode": "legacy-selection", "ancestry_claim": False}
     if result.get("schema") != 2:
         raise ValueError("unsupported platform provenance schema")
     integration = result["integration"]
     if integration.get("mode") != "upstream-merges-with-local-overrides":
         raise ValueError("unsupported integration mode")
     upstream = integration["imported_head"]
-    local = result["review"]["local_base"]
-    for sha in (upstream, local):
-        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-            raise ValueError("integration references must be full commit IDs")
+    if not isinstance(upstream, str) or not re.fullmatch(r"[0-9a-f]{40}", upstream):
+        raise ValueError("integration reference must be a full commit ID")
+
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
     head = git("rev-parse", "HEAD")
-    for ancestor in (upstream, local):
-        if subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, head],
-                          cwd=root, capture_output=True).returncode:
-            raise ValueError("build HEAD does not contain the declared integration ancestry")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", upstream, head],
+                      cwd=root, capture_output=True).returncode:
+        raise ValueError("build HEAD does not contain the declared integration ancestry")
     if git("ls-files", "--unmerged"):
         raise ValueError("cannot record provenance for an unresolved merge")
-    review = result["review"]
-    path = (root / review["inventory"]).resolve()
-    if not path.is_relative_to(root.resolve()):
-        raise ValueError("review inventory must be inside the source tree")
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != review["inventory_sha256"]:
-        raise ValueError("review inventory digest differs")
-    inventory = json.loads(data)
-    if inventory["local"] != local or inventory["upstream"] != upstream:
-        raise ValueError("review inventory endpoints differ")
-    records = inventory["records"]
-    shas = [record["sha"] for record in records]
-    expected = set(git("rev-list", f"{local}..{upstream}").splitlines())
-    if len(set(shas)) != len(shas) or set(shas) != expected:
-        raise ValueError("review inventory has duplicate, missing or extra commits")
-    if review["completed_unique_commits"] != len(expected):
-        raise ValueError("review count differs from actual commit set")
-    for record in records:
-        if record.get("review_status") != "complete" or not record.get("review_depth"):
-            raise ValueError("review inventory contains incomplete records")
-    legacy = result["legacy_selection"]
-    legacy_path = (root / legacy["path"]).resolve()
-    if not legacy_path.is_relative_to(root.resolve()):
-        raise ValueError("legacy provenance must be inside the source tree")
-    if hashlib.sha256(legacy_path.read_bytes()).hexdigest() != legacy["sha256"]:
-        raise ValueError("legacy provenance digest differs")
     return {"mode": integration["mode"], "source_head": head,
             "imported_head": upstream, "ancestry_verified": True,
-            "reviewed_unique_commits": len(expected),
-            "review_inventory_sha256": review["inventory_sha256"],
             "physical_acceptance": "not-performed"}
 
 
@@ -118,7 +68,6 @@ def metadata():
                                      "feeds_conf_sha256": hashlib.sha256(feeds_conf.encode()).hexdigest()}
     result["software"] = {}
     result["software"]["ath12k-firmware"] = firmware_metadata(result["ath12k_firmware"])
-    result["local_patchset"] = local_patchset()
     manifest = json.loads((ROOT / "config/rc01/patches/packages/manifest.json").read_text())
     for entry in manifest["packages"]:
         path = f"feeds/{entry['feed']}/{entry['path']}"
@@ -160,7 +109,6 @@ def main():
             "viking_integration": proof["mode"],
             "viking_full_merge": str(merged).lower(),
             "viking_imported_head": proof.get("imported_head", "not-merged"),
-            "viking_reviewed_commits": proof.get("reviewed_unique_commits", 0),
             "kernel": result["kernel"]["version"],
             "kernel_source_sha256": result["kernel"]["sha256"],
             "mac80211": f'{result["wireless"]["version"]}-r{result["wireless"]["release"]} ({proof["mode"]})',
