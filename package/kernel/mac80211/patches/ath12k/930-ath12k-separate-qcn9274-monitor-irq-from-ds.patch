@@ -1,0 +1,19 @@
+Subject: [PATCH] wifi: ath12k: separate QCN9274 monitor IRQs from DS
+
+Groups 8-10 wrap onto the first DP MSI vectors, including the one
+servicing DS completions. Share groups 4-6 with REO RX instead.
+
+--- a/drivers/net/wireless/ath/ath12k/wifi7/hw.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+@@ -222,10 +222,10 @@ static const struct ath12k_hw_ring_mask ath12k_wifi7_hw_ring_mask_qcn9274 = {
+ 	},
+ 	.rx_mon_dest = {
+ 		0, 0, 0, 0,
+-		0, 0, 0, 0,
+ 		ATH12K_RX_MON_RING_MASK_0,
+ 		ATH12K_RX_MON_RING_MASK_1,
+ 		ATH12K_RX_MON_RING_MASK_2,
++		0, 0, 0, 0,
+ 	},
+ 	.rx = {
+ 		0, 0, 0, 0,

@@ -78,6 +78,13 @@
       ]
     },
     {
+      "id": "RC01-WIRELESS-PERF",
+      "paths": [
+        "package/kernel/mac80211/patches/ath12k/930-ath12k-separate-qcn9274-monitor-irq-from-ds.patch",
+        "package/kernel/mac80211/patches/ath12k/931-ath12k-skip-zero-ds-tx-stat-atomics.patch"
+      ]
+    },
+    {
       "id": "RC01-SOFTWARE",
       "paths": [
         "scripts/prepare-rc01.sh",

@@ -1,0 +1,23 @@
+Subject: [PATCH] wifi: ath12k: skip zero DS TX statistics updates
+
+Avoid atomic read-modify-writes for counters that did not change.
+An empty completion ring still needs RX flushing and PPE index sync.
+
+--- a/drivers/net/wireless/ath/ath12k/wifi7/ppe_ds.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/ppe_ds.c
+@@ -850,9 +850,12 @@ int ath12k_wifi7_ds_service(struct ath12k_dp *dp, int budget)
+ 	if (done)
+ 		ath12k_hal_srng_access_end(dp->ab, srng);
+ 	spin_unlock_irqrestore(&srng->lock, flags);
+-	atomic64_add(completed, &ds->tx_completed);
+-	atomic64_add(acked, &ds->tx_acked);
+-	atomic64_add(dropped, &ds->tx_dropped);
++	if (completed)
++		atomic64_add(completed, &ds->tx_completed);
++	if (acked)
++		atomic64_add(acked, &ds->tx_acked);
++	if (dropped)
++		atomic64_add(dropped, &ds->tx_dropped);
+ 	while ((skb = __skb_dequeue(&reinject))) {
+ 		dev = skb->dev;
+ 		dev_queue_xmit(skb);
