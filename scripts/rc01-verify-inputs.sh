@@ -4,7 +4,7 @@
 # BusyBox ash, the locked LuCI form/validation sources and a host ucode.
 # Pins and patches come from this tree; downloads are hash-checked and reuse
 # a matching archive in the tree's dl/ cache before trying the network.
-# Only download archives are reused. Recreate sources/tools on every run so
+# Recreate sources/tools from pinned archives or Git objects on every run so
 # old markers, local patches or tool options cannot silently survive. The
 # work directory is generated output, not a place for manual source edits.
 # This is not a firmware build and produces no image or APK.
@@ -111,21 +111,23 @@ BH=$(pin "$TREE/package/kernel/mac80211/Makefile" PKG_HASH)
 fetch "backports-$BV.tar.zst" "$BH" "https://github.com/openwrt/backports/releases/download/backports-v$BV/backports-$BV.tar.zst"
 rm -rf "$W/src/backports-$BV"
 tar -C "$W/src" --zstd -xf "$W/dl/backports-$BV.tar.zst"
-# Order and ath11k host-only selection follow mac80211 Build/Patch (no NSS on qualcommbe).
-M="$TREE/package/kernel/mac80211/patches"
-for d in build subsys ath ath5k ath9k ath10k; do patchdir "$W/src/backports-$BV" "$M/$d"; done
-mkdir -p "$W/src/ath11k-host" && rm -f "$W/src/ath11k-host"/*
-for p in "$M"/ath11k/*.patch; do case "${p##*/}" in nss-*) ;; *) cp "$p" "$W/src/ath11k-host/";; esac; done
-patchdir "$W/src/backports-$BV" "$W/src/ath11k-host"
-for d in ath12k rt2x00 mt7601u mwl brcm rtl; do patchdir "$W/src/backports-$BV" "$M/$d"; done
+python3 -B "$TREE/scripts/rc01-wireless-patches.py" "$W/src/backports-$BV" "$W/replay.log"
 
-# Locked LuCI feed (form.js / ui.js / validation.js) at the feeds.conf pin
+# Read the pinned LuCI objects even when the local feed has uncommitted edits.
 LC=$(sed -n 's/^src-git luci [^^]*\^//p' "$TREE/config/rc01/feeds.conf")
+resources=modules/luci-base/htdocs/luci-static/resources
 rm -rf "$W/src/luci"
-git init -q "$W/src/luci"
-git -C "$W/src/luci" fetch -q --depth 1 https://github.com/immortalwrt/luci.git "$LC"
-git -C "$W/src/luci" -c advice.detachedHead=false checkout -q FETCH_HEAD
-test "$(git -C "$W/src/luci" rev-parse HEAD)" = "$LC"
+if [ -e "$TREE/feeds/luci/.git" ] && git -C "$TREE/feeds/luci" cat-file -e "${LC}^{commit}" 2>/dev/null; then
+	mkdir -p "$W/src/luci/$resources"
+	for file in validation.js form.js; do
+		git -C "$TREE/feeds/luci" show "$LC:$resources/$file" > "$W/src/luci/$resources/$file"
+	done
+else
+	git init -q "$W/src/luci"
+	git -C "$W/src/luci" fetch -q --depth 1 https://github.com/immortalwrt/luci.git "$LC"
+	git -C "$W/src/luci" -c advice.detachedHead=false checkout -q FETCH_HEAD
+	test "$(git -C "$W/src/luci" rev-parse HEAD)" = "$LC"
+fi
 
 # Host ucode at the package pin, with the package's host module selection.
 # Installed to a prefix so test -L stubs take precedence over native modules.
@@ -149,7 +151,7 @@ export UCODE=$W/ucode/prefix/bin/ucode
 export RC01_KERNEL_SOURCE=$W/src/linux-$KV
 export RC01_WIRELESS_SOURCE=$W/src/backports-$BV
 export BUSYBOX=$W/src/busybox-$BBV/busybox
-export LUCI_VALIDATION_JS=$W/src/luci/modules/luci-base/htdocs/luci-static/resources/validation.js
-export LUCI_FORM_JS=$W/src/luci/modules/luci-base/htdocs/luci-static/resources/form.js
+export LUCI_VALIDATION_JS=$W/src/luci/$resources/validation.js
+export LUCI_FORM_JS=$W/src/luci/$resources/form.js
 EOF
 echo "prepared: $W/env.sh"
