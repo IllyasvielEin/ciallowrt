@@ -337,7 +337,14 @@ jobs:
           test -s "$firewall4_dir/root/usr/share/ucode/fw4.uc"
           BUSYBOX="$BUSYBOX" UCODE="$PWD/staging_dir/hostpkg/bin/ucode" \
             RC01_FIREWALL4_SOURCE="$PWD/$firewall4_dir" \
-            python3 -B -m unittest tests/rc01/test_firewall4_bridge.py -v
+            python3 -B - <<'PY'
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("tests/rc01", pattern="test_firewall4_*.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped or not result.wasSuccessful():
+              raise SystemExit("firewall4 regression requires a nonempty run with no skips or failures")
+          PY
 
       - name: Verify partition layout and image budget
         shell: bash
