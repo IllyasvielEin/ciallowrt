@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 import re
+import json
+import shutil
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -128,6 +130,128 @@ class WorkflowContract(unittest.TestCase):
 
     def test_artifact_name_has_no_variant_suffix(self):
         self.assertIn("name: rc01-identity-preserved-dhcp-complete-${{ github.run_number }}\n", self.text)
+
+
+FAKE_FIREWALL4_MODULE = r'''
+import json, os, unittest
+from pathlib import Path
+NAME = Path(__file__).stem
+SOURCE = os.environ.get("RC01_FIREWALL4_SOURCE")
+
+
+@unittest.skipUnless(SOURCE, "set RC01_FIREWALL4_SOURCE to the firewall4 source tree")
+class FakeFirewall4(unittest.TestCase):
+    def test_records_environment(self):
+        Path(os.environ["RC01_FAKE_MARKERS"], NAME + ".json").write_text(json.dumps(
+            {key: os.environ.get(key) for key in ("BUSYBOX", "UCODE", "RC01_FIREWALL4_SOURCE")}))
+        if os.environ.get("RC01_FAKE_SKIP") == NAME:
+            self.skipTest("simulated missing firewall4 input")
+        self.assertNotEqual(os.environ.get("RC01_FAKE_FAIL"), NAME)
+'''
+
+
+class Firewall4RegressionStep(unittest.TestCase):
+    """Execute the post-build firewall4 regression commands from the workflow.
+
+    Every tests/rc01/test_firewall4_*.py module is replaced by a fake that records
+    its environment, so the step's real selection, environment and skip handling
+    are exercised without a firmware build. The guard against silently skipped
+    firewall4 cases must live in the workflow step itself.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.modules = sorted(path.stem for path in (ROOT / "tests/rc01").glob("test_firewall4_*.py"))
+        workflow = (ROOT / ".github/workflows/build-rc01.yml").read_text()
+        after_build = workflow.split("      - name: Build firmware", 1)[1]
+        commands = []
+        for step in after_build.split("\n      - name: ")[1:]:
+            if "RC01_FIREWALL4_SOURCE" not in step or "run: |" not in step:
+                continue
+            lines = step.split("run: |\n", 1)[1].splitlines()
+            block = []
+            for line in lines:
+                if line.strip() and not line.startswith(" " * 10):
+                    break
+                block.append(line[10:])
+            start = next(i for i, line in enumerate(block) if "firewall4" in line)
+            commands.append("\n".join(block[start:]))
+        cls.commands = commands
+
+    def run_step(self, **knobs):
+        with tempfile.TemporaryDirectory(prefix="rc01-fw4-step-") as directory:
+            work = Path(directory)
+            firewall4 = work / "build_dir/target-aarch64_cortex-a53_musl/firewall4-2025.01.01"
+            (firewall4 / "root/usr/share/ucode").mkdir(parents=True)
+            (firewall4 / "root/usr/share/ucode/fw4.uc").write_text("// fw4\n")
+            ucode = work / "staging_dir/hostpkg/bin/ucode"
+            ucode.parent.mkdir(parents=True)
+            ucode.write_text("#!/bin/sh\nexit 0\n")
+            ucode.chmod(0o755)
+            busybox = work / "host/busybox"
+            busybox.parent.mkdir()
+            busybox.write_text("#!/bin/sh\nexit 0\n")
+            busybox.chmod(0o755)
+            tests = work / "tests/rc01"
+            tests.mkdir(parents=True)
+            for path in (ROOT / "tests/rc01").iterdir():
+                if path.is_file() and not path.name.startswith("test_"):
+                    shutil.copy2(path, tests / path.name)
+            for name in self.modules:
+                (tests / (name + ".py")).write_text(FAKE_FIREWALL4_MODULE)
+            (work / "scripts").symlink_to(ROOT / "scripts")
+            (work / "config").symlink_to(ROOT / "config")
+            stubs = work / "stubs"
+            stubs.mkdir()
+            (stubs / "make").write_text("#!/bin/sh\necho 'firmware make must not run here' >&2\nexit 97\n")
+            (stubs / "make").chmod(0o755)
+            markers = work / "markers"
+            markers.mkdir()
+            (work / "runner-temp").mkdir()
+            env = clean_environ() | {"PATH": str(stubs) + os.pathsep + os.environ["PATH"],
+                                     "BUSYBOX": str(busybox), "RC01_FAKE_MARKERS": str(markers),
+                                     "RUNNER_TEMP": str(work / "runner-temp")}
+            env |= {"RC01_FAKE_" + key.upper(): value for key, value in knobs.items()}
+            results = []
+            for command in self.commands:
+                results.append(subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail",
+                                               "-c", command], cwd=work, env=env,
+                                              capture_output=True, text=True, timeout=120))
+            recorded = {path.stem: json.loads(path.read_text()) for path in markers.glob("*.json")}
+            return results, recorded, {"source": str(firewall4), "ucode": str(ucode), "busybox": str(busybox)}
+
+    def test_post_build_step_exists_for_firewall4_modules(self):
+        self.assertIn("test_firewall4_bridge", self.modules)
+        self.assertIn("test_firewall4_restart", self.modules)
+        self.assertTrue(self.commands, "no post-build step sets RC01_FIREWALL4_SOURCE")
+
+    def test_every_firewall4_module_runs_with_busybox_ucode_and_source(self):
+        results, recorded, expected = self.run_step()
+        for result in results:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(recorded), self.modules,
+                         "post-build CI must execute every tests/rc01/test_firewall4_*.py module")
+        for name, env in recorded.items():
+            with self.subTest(module=name):
+                self.assertEqual(Path(env["RC01_FIREWALL4_SOURCE"]).resolve(),
+                                 Path(expected["source"]).resolve())
+                self.assertEqual(Path(env["UCODE"]).resolve(), Path(expected["ucode"]).resolve())
+                self.assertEqual(env["BUSYBOX"], expected["busybox"])
+
+    def test_a_skipped_firewall4_case_fails_the_step(self):
+        for name in self.modules:
+            with self.subTest(module=name):
+                results, recorded, _ = self.run_step(skip=name)
+                self.assertIn(name, recorded, "the skipped module must still have been executed")
+                self.assertTrue(any(result.returncode for result in results),
+                                f"skipped firewall4 case in {name} must fail CI instead of passing silently")
+
+    def test_a_failing_firewall4_case_fails_the_step(self):
+        for name in self.modules:
+            with self.subTest(module=name):
+                results, recorded, _ = self.run_step(fail=name)
+                self.assertIn(name, recorded)
+                self.assertTrue(any(result.returncode for result in results))
 
 
 class ConfigValidation(unittest.TestCase):
