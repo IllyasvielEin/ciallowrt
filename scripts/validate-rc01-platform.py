@@ -16,6 +16,41 @@ spec.loader.exec_module(images)
 require = images.require
 
 
+def version_field(path: Path, key: str, pattern: str = r"[0-9]+") -> str:
+    values = re.findall(rf"^{re.escape(key)}[ \t]*:?=[ \t]*(\S+)[ \t]*$", path.read_text(), re.M)
+    require(len(values) == 1 and re.fullmatch(pattern, values[0]),
+            f"missing, ambiguous or invalid {key} in {path}: {values}")
+    return values[0]
+
+
+def kernel_pin() -> str:
+    linux = ROOT / "target/linux"
+    series = version_field(linux / "qualcommbe/Makefile", "KERNEL_PATCHVER", r"[0-9]+\.[0-9]+")
+    suffix = version_field(linux / f"generic/kernel-{series}", f"LINUX_VERSION-{series}", r"\.[0-9]+")
+    return series + suffix
+
+
+def wireless_pin() -> str:
+    return version_field(ROOT / "package/kernel/mac80211/Makefile", "PKG_SOURCE_VERSION",
+                         r"[0-9]+(?:\.[0-9]+)+(?:-rc[0-9]+)?")
+
+
+def build_dirs(root: Path) -> tuple[Path, Path]:
+    bases = list(root.glob("target-*/linux-qualcommbe_ipq95xx"))
+
+    def unique(parents, name):
+        matches = [parent / name for parent in parents if (parent / name).is_dir()]
+        require(len(matches) == 1, f"expected one {name} under {root}, found {matches}")
+        return matches[0]
+
+    kernel = unique(bases, f"linux-{kernel_pin()}")
+    # mac80211 inserts a package directory when BUILD_VARIANT is set.
+    variants = [variant for base in bases for variant in base.glob("mac80211-*")]
+    wireless = unique(bases + variants, f"backports-{wireless_pin()}")
+    require(kernel.parent in wireless.parents, f"mismatched build targets: {kernel}, {wireless}")
+    return kernel, wireless
+
+
 def function(source: str, name: str) -> str:
     match = re.search(r"\b" + re.escape(name) + r"\([^;]*?\)\s*\{", source, re.S)
     require(match is not None, f"missing function {name}")
@@ -62,9 +97,10 @@ def verify_nand(kernel: Path) -> dict:
 
 
 def verify_kernel(kernel: Path) -> dict:
-    version = (kernel / "Makefile").read_text()
-    for key, value in (("VERSION", "6"), ("PATCHLEVEL", "18"), ("SUBLEVEL", "67")):
-        require(re.search(rf"^{key}\s*=\s*{value}$", version, re.M), "expected prepared Linux 6.18.67")
+    version = ".".join(version_field(kernel / "Makefile", key)
+                       for key in ("VERSION", "PATCHLEVEL", "SUBLEVEL"))
+    expected = kernel_pin()
+    require(version == expected, f"expected prepared Linux {expected}, found {version}")
     for path, name, pointer in (("net/ipv4/af_inet.c", "inet_sock_destruct", "inet->inet_opt"),
                                 ("net/ipv4/tcp_ipv4.c", "tcp_v4_reqsk_destructor", "inet_rsk(req)->ireq_opt")):
         body = function((kernel / path).read_text(), name)
@@ -86,11 +122,14 @@ def verify_kernel(kernel: Path) -> dict:
     require(pcs.index("qpcs->interface = PHY_INTERFACE_MODE_NA") <
             pcs.index("reset_control_assert(qpcs->xpcs_rstc)"),
             "PCS reconfiguration must invalidate the previous mode before reset")
-    return {"kernel": "6.18.67", "cve_2026_98432_destructors": 2,
+    return {"kernel": version, "cve_2026_98432_destructors": 2,
             "pcs_state_commit": "after-success", "pcs_parent_clock": "published-before-CCF"} | nand
 
 
 def verify_wireless(wireless: Path) -> dict:
+    version = wireless_pin()
+    version_field(wireless / "versions", "BACKPORTED_KERNEL_VERSION",
+                  rf'"v{re.escape(version)}(?:-0-g[0-9a-f]+)?"')
     ath = wireless / "drivers/net/wireless/ath/ath12k"
     core = (ath / "core.c").read_text()
     group = function(core, "ath12k_core_hw_group_assign")
@@ -219,7 +258,7 @@ def verify_wireless(wireless: Path) -> dict:
     require("lockdep_assert_held(&ab->ag->mutex);" in deinit and
             "cancel_work_sync" not in deinit and "qmi_handle_release" not in deinit,
             "QMI memory release must be locked without waiting for workers")
-    return {"wireless": "backports-7.2", "hw1_mlo": False, "dynamic_afc_limit": 8192,
+    return {"wireless": f"backports-{version}", "hw1_mlo": False, "dynamic_afc_limit": 8192,
             "hw1_ds_abi": "0x10098b57/WBE.1.0-02903", "rx_allocator": "slab; original resource profile"}
 
 
@@ -244,9 +283,15 @@ def compile_dtb(kernel: Path, output: Path) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kernel", type=Path)
-    parser.add_argument("wireless", type=Path)
+    parser.add_argument("--build-dirs", type=Path, metavar="ROOT", help="print the two pinned build directories")
+    parser.add_argument("kernel", type=Path, nargs="?")
+    parser.add_argument("wireless", type=Path, nargs="?")
     args = parser.parse_args()
+    if args.build_dirs and not args.kernel:
+        print(*build_dirs(args.build_dirs), sep="\n")
+        return
+    if args.build_dirs or not args.wireless:
+        parser.error("provide KERNEL WIRELESS or --build-dirs ROOT")
     result = verify_kernel(args.kernel) | verify_wireless(args.wireless)
     if (args.kernel / ".config").exists():
         result.update(verify_kernel_config(args.kernel / ".config"))

@@ -301,24 +301,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for module in ath12k.ko ath12k_wifi7.ko qcom-ppe.ko emc2305.ko; do
-            test -n "$(find build_dir -type f -name "$module" -print -quit)"
-          done
-          ath12k_wifi7="$(find build_dir -type f -name ath12k_wifi7.ko -print -quit)"
+          pinned_dirs="$(python3 -B scripts/validate-rc01-platform.py --build-dirs build_dir)"
+          mapfile -t trees <<< "$pinned_dirs"
+          kernel_dir="${trees[0]}"
+          wireless_dir="${trees[1]}"
+          ath12k_wifi7="$wireless_dir/drivers/net/wireless/ath/ath12k/wifi7/ath12k_wifi7.ko"
+          test -f "$kernel_dir/drivers/hwmon/emc2305.ko"
           grep -aq 'unsupported-mlo' "$ath12k_wifi7"
-          kernel_dir="$(find build_dir -type d -path '*/linux-qualcommbe_ipq95xx/linux-6.18.*' -print -quit)"
-          test -n "$kernel_dir"
           sh scripts/validate-rc01-nand.sh "$kernel_dir" "$kernel_dir/vmlinux"
           sh scripts/validate-rc01-honk-kernel.sh "$kernel_dir/.config" "$kernel_dir/vmlinux"
           test -x staging_dir/hostpkg/bin/ucode || make -j4 package/utils/ucode/host/compile
-          wireless_dir="$(find build_dir -type d -path '*/backports-7.2' -print -quit)"
-          test -n "$wireless_dir"
           symbols="$RUNNER_TEMP/rc01-symbols"
           mkdir -p "$symbols"
           cp "$kernel_dir/.config" "$symbols/kernel.config"
           cp "$kernel_dir/vmlinux" "$kernel_dir/drivers/net/ethernet/qualcomm/ppe/qcom-ppe.ko" \
             "$wireless_dir/drivers/net/wireless/ath/ath12k/ath12k.ko" \
-            "$wireless_dir/drivers/net/wireless/ath/ath12k/wifi7/ath12k_wifi7.ko" \
+            "$ath12k_wifi7" \
             "$wireless_dir/net/mac80211/mac80211.ko" "$wireless_dir/net/wireless/cfg80211.ko" \
             "$TARGET_DIR"/{version.buildinfo,rc01-build-metadata.txt,rc01-images.sha256} "$symbols/"
           readelf="$(find "$PWD"/staging_dir/toolchain-aarch64*/bin -name '*-linux-musl-readelf' -print -quit)"
