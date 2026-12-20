@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import re
 import json
 import shutil
@@ -45,6 +46,128 @@ class BuildAttempts(unittest.TestCase):
     def test_serial_failure_remains_a_failed_job(self):
         result, _ = self.exercise(2, 7)
         self.assertEqual(result.returncode, 7)
+
+
+class NativeDriverArtifacts(unittest.TestCase):
+    """Run the post-build shell, recording validator arguments and actual symbol copies."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="rc01-native-artifacts-")
+        self.addCleanup(temporary.cleanup)
+        self.work = work = Path(temporary.name)
+        workflow = (ROOT / ".github/workflows/build-rc01.yml").read_text()
+        step = workflow.split("      - name: Verify native driver artifacts and firewall4", 1)[1]
+        self.command = textwrap.dedent(step.split("run: |\n", 1)[1].split("          firewall4_dir=", 1)[0])
+        shutil.copytree(ROOT / "scripts", work / "scripts", symlinks=True)
+        (work / "config").symlink_to(ROOT / "config")
+        self.write("scripts/validate-rc01-nand.sh", 'echo "$1" > nand-tree\n')
+        self.write("scripts/validate-rc01-honk-kernel.sh", 'echo "$1" > honk-config\n')
+        # Intercept only final platform validation. Leave the real scripts
+        # available to directory selection, including any other CLI modes.
+        self.write("stubs/python3", f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if (len(args) >= 3 and Path(args[-3]).name == "validate-rc01-platform.py"
+        and all(Path(arg).is_dir() for arg in args[-2:])):
+    print(json.dumps(args[-2:]))
+else:
+    os.execv(sys.executable, [sys.executable, *args])
+""")
+        self.write("staging_dir/hostpkg/bin/ucode", "#!/bin/sh\nexit 0\n")
+        self.write("staging_dir/toolchain-aarch64/bin/aarch64-linux-musl-readelf",
+                   "#!/bin/sh\necho ' .debug_info .debug_line '\n")
+        self.write("stubs/make", "#!/bin/sh\nexit 97\n")
+        for name in ("version.buildinfo", "rc01-build-metadata.txt", "rc01-images.sha256"):
+            self.write("out/" + name, "fixture\n")
+        self.write("target/linux/qualcommbe/Makefile", "KERNEL_PATCHVER:=6.18\n")
+        self.pin("67", "7.2")
+        self.build = Path("build_dir/target-aarch64_cortex-a53_musl/linux-qualcommbe_ipq95xx")
+
+    def write(self, name, body):
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        if body.startswith("#!"):
+            path.chmod(0o755)
+        return path
+
+    def pin(self, sublevel, backports):
+        self.write("target/linux/generic/kernel-6.18", f"LINUX_VERSION-6.18 = .{sublevel}\n")
+        self.write("package/kernel/mac80211/Makefile", f"PKG_SOURCE_VERSION:={backports}\n")
+
+    def trees(self, sublevel, backports, base=None):
+        base = base or self.build
+        kernel = base / f"linux-6.18.{sublevel}"
+        wireless = base / f"backports-{backports}"
+        if sublevel:
+            self.write(kernel / "Makefile", f"VERSION = 6\nPATCHLEVEL = 18\nSUBLEVEL = {sublevel}\n")
+            self.write(kernel / "scripts/faddr2line", "#!/bin/sh\necho ppe_ds.c:42\n")
+            for file in (".config", "vmlinux", "drivers/net/ethernet/qualcomm/ppe/qcom-ppe.ko",
+                         "drivers/hwmon/emc2305.ko"):
+                self.write(kernel / file, str(kernel))
+        if backports:
+            self.write(wireless / "versions", f'BACKPORTED_KERNEL_VERSION="v{backports}-0-gabc123"\n')
+            for file in ("drivers/net/wireless/ath/ath12k/ath12k.ko",
+                         "drivers/net/wireless/ath/ath12k/wifi7/ath12k_wifi7.ko",
+                         "net/mac80211/mac80211.ko", "net/wireless/cfg80211.ko"):
+                self.write(wireless / file, f"{wireless}\nunsupported-mlo\n")
+        return self.work / kernel, self.work / wireless
+
+    def run_step(self):
+        env = clean_environ() | {"RUNNER_TEMP": str(self.work / "temp"), "TARGET_DIR": "out",
+                                 "PATH": str(self.work / "stubs") + os.pathsep + os.environ["PATH"]}
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.command], cwd=self.work,
+                              text=True, capture_output=True, env=env, timeout=15)
+
+    def test_only_pinned_trees_supply_validation_and_debug_symbols(self):
+        # Change pins without changing directory order. A first-match lookup
+        # cannot pass both selections, even on filesystems with unsorted readdir.
+        bumped = self.trees("68", "7.3")
+        current = self.trees("67", "7.2")
+        self.trees("60", "7.1")
+        with self.subTest(pin=current[0].name):
+            self.assert_selected(*current)
+        self.pin("68", "7.3")
+        with self.subTest(pin=bumped[0].name):
+            self.assert_selected(*bumped)
+        # A stale module carrying the diagnostic must not satisfy the marker check.
+        wifi7 = bumped[1] / "drivers/net/wireless/ath/ath12k/wifi7/ath12k_wifi7.ko"
+        wifi7.write_text("missing marker\n")
+        self.assertNotEqual(self.run_step().returncode, 0)
+
+    def assert_selected(self, kernel, wireless):
+        result = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        validated = json.loads((self.work / "out/rc01-platform-validation.json").read_text())
+        with self.subTest(validation="platform"):
+            self.assertEqual([self.work / arg for arg in validated], [kernel, wireless])
+        for record, expected in (("nand-tree", kernel), ("honk-config", kernel / ".config")):
+            with self.subTest(validation=record):
+                self.assertEqual(self.work / (self.work / record).read_text().strip(), expected)
+        for module in ("qcom-ppe.ko", "ath12k.ko", "ath12k_wifi7.ko", "mac80211.ko", "cfg80211.ko"):
+            with self.subTest(module=module):
+                archived = self.work / "temp/rc01-symbols" / module
+                expected = kernel if module == "qcom-ppe.ko" else wireless
+                self.assertEqual(self.work / archived.read_text().splitlines()[0], expected)
+
+    def test_absent_pin_is_not_replaced_by_an_older_tree(self):
+        self.trees("67", "7.2")
+        for sublevel, wireless in (("68", "7.2"), ("67", "7.3")):
+            with self.subTest(sublevel=sublevel, wireless=wireless):
+                self.pin(sublevel, wireless)
+                result = self.run_step()
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_duplicate_pinned_trees_are_ambiguous(self):
+        self.trees("67", "7.2")
+        other = Path("build_dir/target-aarch64_generic_musl/linux-qualcommbe_ipq95xx")
+        for sublevel, wireless in (("67", None), (None, "7.2")):
+            with self.subTest(sublevel=sublevel, wireless=wireless):
+                self.trees(sublevel, wireless, other)
+                result = self.run_step()
+                shutil.rmtree(self.work / other)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
 
 
 class WorkflowContract(unittest.TestCase):

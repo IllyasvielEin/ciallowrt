@@ -252,7 +252,81 @@ class IdleCompletionStatistics(unittest.TestCase):
         self.case("fault-only")
 
 
+@unittest.skipUnless(WIRELESS, "set RC01_WIRELESS_SOURCE to prepared backports")
+class PreparedRingSetup(unittest.TestCase):
+    ath = Path(WIRELESS or ".") / "drivers/net/wireless/ath/ath12k"
+
+    def declarations(self, header, macros, *types):
+        source = (self.ath / header).read_text()
+        lines = re.findall(r"^#define\s+(?:" + macros + r").*$", source, re.M) if macros else []
+        for name in types:
+            match = re.search(r"^" + name + r"\s*\{.*?^\}[^;]*;", source, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            lines.append(match[0])
+        return "\n".join(lines) + "\n"
+
+    def compile_run(self, harness, code, headers=""):
+        with tempfile.TemporaryDirectory(prefix="rc01-srng-") as directory:
+            path = Path(directory)
+            (path / "headers.inc").write_text(headers)
+            (path / "prepared.inc").write_text(code)
+            result = subprocess.run(
+                ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                 "-Wno-unused-parameter", "-I", directory, Path(__file__).with_name(harness),
+                 "-o", path / "probe"], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([path / "probe"], text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+    def test_producer_full_is_independent_of_tail_pointer(self):
+        code = self.declarations("debugfs_htt_stats.h", "ATH12K_HTT_SRING_STATS_",
+                                 "struct ath12k_htt_sring_stats_tlv")
+        code += function((self.ath / "debugfs_htt_stats.c").read_text(), "ath12k_htt_print_sring_stats_tlv")
+        output = self.compile_run("htt_sring_stats_harness.c", code)
+        records = [{key: int(value, 0) for key, value in re.findall(r"(\w+)\s*=\s*(\w+)", part)}
+                   for part in output.split("HTT_SRING_STATS_TLV:")[1:]]
+        self.assertEqual(len(records), 2)
+        expected = dict(mac_id=2, ring_id=3, arena=4, ep=1, base_addr_lsb=0x89abcdef,
+                        base_addr_msb=0x76543210, ring_size=1024, elem_size=16,
+                        num_avail_words=0x11, num_valid_words=0x22, head_ptr=0x33,
+                        consumer_empty=0x55, producer_full=0x66, prefetch_count=0x77,
+                        internal_tail_ptr=0x88)
+        for record, tail in zip(records, (0x44, 0x99)):
+            with self.subTest(tail=tail):
+                self.assertEqual(record, expected | {"tail_ptr": tail})
+        self.assertEqual(records[0]["producer_full"], records[1]["producer_full"])
+
+    def test_rc01_monitor_dest_irq_and_htt_encoding(self):
+        headers = self.declarations("core.h", "", "enum ath12k_hw_rev")
+        headers += self.declarations("hal.h", "HAL_SRNG_(?:INT_|FLAGS_)|HAL_RING_BASE_ALIGN|HAL_ADDR_",
+                                     "enum hal_ring_type", "struct hal_srng_params")
+        headers += self.declarations("dp.h", "DP_TX_MONITOR_BUF_SIZE_MAX|DP_SW2HW_MACID", "struct dp_srng")
+        headers += self.declarations("wifi7/hal_desc.h", "", "struct hal_mon_dest_desc")
+        headers += self.declarations("dp_htt.h", "HTT_SRNG_SETUP_CMD_", "enum htt_h2t_msg_type",
+                                     "enum htt_srng_ring_type", "enum htt_srng_ring_id",
+                                     "struct htt_srng_setup_cmd")
+        htt = (self.ath / "dp_htt.c").read_text()
+        code = function((self.ath / "dp.c").read_text(), "ath12k_dp_srng_setup")
+        code += function(htt, "ath12k_dp_tx_get_ring_id_type")
+        code += function(htt, "ath12k_dp_tx_htt_srng_setup")
+        self.compile_run("mon_dest_irq_harness.c", code, headers)
+
+
 class LocalOverrideRegistration(unittest.TestCase):
+    def test_sring_stats_and_monitor_irq_patches_preserve_rx_threshold(self):
+        data = json.loads((ROOT / "scripts/rc01-platform-sources.json").read_text())
+        tracked = next(entry["paths"] for entry in data["local_overrides"]
+                       if entry["id"] == "RC01-WIRELESS-PERF")
+        rx, = ATH12K_PATCHES.glob("124-*.patch")
+        self.assertRegex(rx.read_text(), r"(?m)^\+#define\s+HAL_SRNG_INT_TIMER_THRESHOLD_RX\s+200$")
+        for name in ("932-ath12k-fix-htt-sring-stats-producer-full.patch",
+                     "933-ath12k-increase-rc01-mon-dest-irq-timer.patch"):
+            with self.subTest(patch=name):
+                path = ATH12K_PATCHES / name
+                self.assertTrue(path.is_file(), name)
+                self.assertIn(str(path.relative_to(ROOT)), tracked)
+
     def test_new_93x_ath12k_patches_are_tracked_local_overrides(self):
         patches = sorted(ATH12K_PATCHES.glob("93*.patch"))
         self.assertTrue(patches, "monitor IRQ and DS statistics changes belong in new 93x patches")

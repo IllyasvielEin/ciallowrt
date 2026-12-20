@@ -1,10 +1,12 @@
 """Source contracts and final DTS checks; never opens a device or reads ART."""
 from pathlib import Path
 import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -15,6 +17,23 @@ spec.loader.exec_module(platform)
 images = platform.images
 KERNEL = os.environ.get("RC01_KERNEL_SOURCE")
 WIRELESS = os.environ.get("RC01_WIRELESS_SOURCE")
+
+
+def prepared_inputs(root, *, edit_ath12k=False):
+    """Isolate version metadata and any driver files under fault injection."""
+    kernel, wireless = root / "kernel", root / "wireless"
+    kernel.mkdir()
+    wireless.mkdir()
+    for folder in ("drivers", "net", "arch", "include"):
+        (kernel / folder).symlink_to(Path(KERNEL).resolve() / folder)
+    if edit_ath12k:
+        ath = "drivers/net/wireless/ath/ath12k"
+        shutil.copytree(Path(WIRELESS) / ath, wireless / ath)
+    else:
+        (wireless / "drivers").symlink_to(Path(WIRELESS).resolve() / "drivers")
+    shutil.copyfile(Path(KERNEL) / "Makefile", kernel / "Makefile")
+    shutil.copyfile(Path(WIRELESS) / "versions", wireless / "versions")
+    return kernel, wireless
 
 
 class PlatformSources(unittest.TestCase):
@@ -52,6 +71,77 @@ class PlatformSources(unittest.TestCase):
         script += '\nipq95xx_setup_wlan xiaomi,be10000\n'
         result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), ["1:pci1", "1:pci2", "1:pci3"])
+
+
+@unittest.skipUnless(KERNEL and WIRELESS, "set RC01_KERNEL_SOURCE and RC01_WIRELESS_SOURCE to prepared trees")
+class PreparedVersions(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="rc01-platform-pins-")
+        self.addCleanup(temporary.cleanup)
+        self.root = root = Path(temporary.name)
+        shutil.copytree(ROOT / "scripts", root / "scripts", symlinks=True)
+        (root / "config").symlink_to(ROOT / "config")
+        (root / "target/linux/qualcommbe").mkdir(parents=True)
+        (root / "target/linux/qualcommbe/dts").symlink_to(ROOT / "target/linux/qualcommbe/dts")
+        (root / "target/linux/generic").mkdir()
+        (root / "package/kernel/mac80211").mkdir(parents=True)
+        kernel, wireless = prepared_inputs(root)
+        self.makefile = kernel / "Makefile"
+        self.versions = wireless / "versions"
+        self.board = root / "target/linux/qualcommbe/Makefile"
+        self.recipe = root / "package/kernel/mac80211/Makefile"
+        for file in (self.board, self.recipe):
+            shutil.copyfile(ROOT / file.relative_to(root), file)
+        series = re.search(r"(?m)^KERNEL_PATCHVER\s*:?=\s*(\S+)", self.board.read_text())[1]
+        self.pin = root / f"target/linux/generic/kernel-{series}"
+        shutil.copyfile(ROOT / self.pin.relative_to(root), self.pin)
+
+    def validate(self):
+        command = [sys.executable, "-B"]
+        if not shutil.which("dtc"):
+            # The source checks also run on hosts without Device Tree tools.
+            command += ["-c", """
+import json, runpy, sys
+from pathlib import Path
+module = runpy.run_path(sys.argv[1])
+print(json.dumps(module["verify_kernel"](Path(sys.argv[2])) | module["verify_wireless"](Path(sys.argv[3]))))
+"""]
+        return subprocess.run(command + ["scripts/validate-rc01-platform.py", "kernel", "wireless"],
+                              cwd=self.root, text=True, capture_output=True, timeout=30)
+
+    def test_prepared_metadata_must_exist_and_match_both_pins(self):
+        valid = self.validate()
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        for path, key, wrong in ((self.makefile, "SUBLEVEL", "999"),
+                                 (self.versions, "BACKPORTED_KERNEL_VERSION", '"v7.1-0-g123456789abc"')):
+            original = path.read_text()
+            for missing in (False, True):
+                with self.subTest(key=key, missing=missing):
+                    if missing:
+                        path.unlink()
+                    else:
+                        changed, count = re.subn(rf"(?m)^({key}\s*=\s*).*$", r"\g<1>" + wrong, original)
+                        self.assertEqual(count, 1)
+                        path.write_text(changed)
+                    result = self.validate()
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+            path.write_text(original)
+
+    def test_validator_follows_bumped_pins_and_reports_actual_versions(self):
+        self.recipe.write_text("PKG_SOURCE_VERSION:=7.3\n")
+        self.versions.write_text('BACKPORTS_VERSION="v5.15.58-1-198-g2580fa90cb79"\n'
+                                 'BACKPORTED_KERNEL_VERSION="v7.3-0-g123456789abc"\n')
+        for series, sublevel in (("6.18", 68), ("6.19", 1)):
+            with self.subTest(series=series):
+                self.board.write_text(f"KERNEL_PATCHVER:={series}\n")
+                (self.pin.parent / f"kernel-{series}").write_text(f"LINUX_VERSION-{series} = .{sublevel}\n")
+                major, minor = series.split(".")
+                self.makefile.write_text(f"VERSION = {major}\nPATCHLEVEL = {minor}\nSUBLEVEL = {sublevel}\n")
+                result = self.validate()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["kernel"], f"{series}.{sublevel}")
+                self.assertEqual(report["wireless"], "backports-7.3")
 
 
 @unittest.skipUnless(KERNEL and WIRELESS and shutil.which("dtc"), "set RC01_KERNEL_SOURCE and RC01_WIRELESS_SOURCE to prepared trees")
@@ -200,9 +290,8 @@ class PreparedPlatform(unittest.TestCase):
 
     def test_old_ds_gate_and_missing_ingress_configuration_are_rejected(self):
         with tempfile.TemporaryDirectory(prefix="rc01-wireless-reject-") as temporary:
-            copied = Path(temporary) / "wireless"
-            shutil.copytree(Path(WIRELESS) / "drivers/net/wireless/ath/ath12k",
-                            copied / "drivers/net/wireless/ath/ath12k")
+            kernel, copied = prepared_inputs(Path(temporary), edit_ath12k=True)
+            platform.verify_kernel(kernel)
             platform.verify_wireless(copied)
             core = copied / "drivers/net/wireless/ath/ath12k/core.c"
             original = core.read_text()
@@ -214,7 +303,7 @@ class PreparedPlatform(unittest.TestCase):
             ds.write_text(ds.read_text().replace("0x10098b57", "0x1003009f").replace("WBE.1.0-02903", "WBE.1.0.r4-00159"))
             with self.assertRaises(images.VerificationError):
                 platform.verify_wireless(copied)
-            config = Path(temporary) / ".config"
+            config = kernel / ".config"
             text = "CONFIG_NETFILTER=y\nCONFIG_NETFILTER_INGRESS=y\nCONFIG_NET_INGRESS=y\nCONFIG_NF_FLOW_TABLE=m\n"
             text += "CONFIG_PSTORE_RAM=m\nCONFIG_PSTORE_CONSOLE=y\n"
             config.write_text(text)

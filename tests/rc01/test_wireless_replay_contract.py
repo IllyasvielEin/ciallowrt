@@ -28,6 +28,10 @@ LUCI_RESOURCES = "modules/luci-base/htdocs/luci-static/resources"
 # own copy of the mac80211 patch-directory list.
 UNRELATED_GROUPS = ("ath5k", "ath9k", "ath10k", "rt2x00", "mt7601u", "mwl", "brcm", "rtl")
 GIT = shutil.which("git")
+try:
+    from compression import zstd
+except ImportError:
+    zstd = None
 
 
 def qualcommbe_patch_groups():
@@ -67,13 +71,18 @@ def commit_repo(path, files):
     return git("rev-parse", "HEAD", cwd=path)
 
 
-def write_tar(path, prefix, files, mode):
+def write_tar(path, prefix, files, mode, unsafe=False):
     with tarfile.open(path, mode) as archive:
         for name, text in files.items():
             data = text.encode()
             info = tarfile.TarInfo(f"{prefix}/{name}")
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
+        if unsafe:
+            link = tarfile.TarInfo(f"{prefix}/outside")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../../escape"
+            archive.addfile(link)
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -85,7 +94,7 @@ def stub(path, text):
 class Sandbox:
     """A minimal tree for the replay scripts with order-sensitive fake patches."""
 
-    def __init__(self, directory, luci):
+    def __init__(self, directory, luci, archive_case="valid"):
         self.root = Path(directory)
         tree = self.tree = self.root / "tree"
         for name in ("scripts", "tests/rc01"):
@@ -95,14 +104,25 @@ class Sandbox:
                         ignore=lambda folder, names: ["patches"] if Path(folder) == MAC80211 else [])
         (tree / "dl").mkdir()
         self.expected, self.excluded = self.write_patches(tree / "package/kernel/mac80211/patches")
-        backports = write_tar(tree / "dl/backports-7.2.tar.zst", "backports-7.2",
-                              {"rc01-order.log": "start\n"}, "w")
+        archive = tree / "dl/backports-7.2.tar.zst"
+        backports = write_tar(archive, "backports-7.2", {"rc01-order.log": "start\n"},
+                              "w:zst" if zstd else "w", unsafe=archive_case == "unsafe")
+        if not zstd and shutil.which("zstd"):
+            archive.write_bytes(subprocess.check_output(["zstd", "-qc"], input=archive.read_bytes()))
+            backports = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if archive_case == "corrupt":
+            archive.write_bytes(archive.read_bytes()[:8])
+            backports = hashlib.sha256(archive.read_bytes()).hexdigest()
+        elif archive_case == "bad-hash":
+            backports = "0" * 64
         recipe = tree / "package/kernel/mac80211/Makefile"
         text, count = re.subn(r"(?m)^PKG_HASH:=\S+$", "PKG_HASH:=" + backports, recipe.read_text())
         assert count == 1 and "PKG_SOURCE_VERSION:=7.2\n" in text
         recipe.write_text(text)
         kernel = write_tar(tree / "dl/linux-6.18.67.tar.xz", "linux-6.18.67", {"README": "fixture\n"}, "w:xz")
         (tree / "target/linux/generic").mkdir(parents=True)
+        (tree / "target/linux/qualcommbe").mkdir()
+        (tree / "target/linux/qualcommbe/Makefile").write_text("KERNEL_PATCHVER:=6.18\n")
         (tree / "target/linux/generic/kernel-6.18").write_text(
             f"LINUX_VERSION-6.18 = .67\nLINUX_KERNEL_HASH-6.18.67 = {kernel}\n")
         (tree / "package/utils/busybox").mkdir(parents=True)
@@ -151,7 +171,18 @@ for arg in sys.argv[1:]:
 os.execv({GIT!r}, [{GIT!r}] + args)
 """)
         stub(bin_dir / "curl", '#!/bin/sh\necho "curl $*" >> "$RC01_FAKE_NETWORK_LOG"\nexit 7\n')
-        stub(bin_dir / "zstd", "#!/bin/sh\nexec cat\n")
+        if not zstd and not shutil.which("zstd"):
+            stub(bin_dir / "zstd", "#!/bin/sh\nexec cat\n")
+        elif not shutil.which("zstd"):
+            # GNU tar invokes an external decompressor with the frame on stdin.
+            stub(bin_dir / "zstd", f"""#!{sys.executable}
+from compression import zstd
+import sys
+from pathlib import Path
+files = [arg for arg in sys.argv[1:] if not arg.startswith("-")]
+data = Path(files[0]).read_bytes() if files else sys.stdin.buffer.read()
+sys.stdout.buffer.write(zstd.decompress(data))
+""")
         stub(bin_dir / "cmake", "#!/bin/sh\nexit 0\n")
         stub(bin_dir / "make", "#!/bin/sh\necho 'make must not run' >&2\nexit 97\n")
         busybox = self.root / "busybox"
@@ -162,6 +193,17 @@ os.execv({GIT!r}, [{GIT!r}] + args)
             "RC01_FAKE_REMOTES": json.dumps(remotes), "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "rc01", "GIT_AUTHOR_EMAIL": "rc01@invalid",
             "GIT_COMMITTER_NAME": "rc01", "GIT_COMMITTER_EMAIL": "rc01@invalid"}
+
+    def decoder_path(self, external):
+        tools = self.root / "tools"
+        tools.mkdir()
+        names = ["sh", "dirname", "mkdir", "rm", "sed", "head", "sha256sum", "cp", "tar", "cat",
+                 "xz", "python3", "git", "git-upload-pack", "cmake", "curl", "nproc"]
+        if external:
+            names.append("zstd")
+        for name in names:
+            (tools / name).symlink_to(shutil.which(name, path=self.env["PATH"]))
+        self.env["PATH"] = str(tools)
 
     @staticmethod
     def write_patches(patches):
@@ -247,6 +289,32 @@ class WirelessReplaySource(unittest.TestCase):
             result, source = sandbox.replay()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assert_replayed(source, sandbox.expected, sandbox.excluded)
+
+    @unittest.skipUnless(zstd or shutil.which("zstd"), "need Python 3.14 or zstd to create a real frame")
+    def test_zstd_extraction_with_and_without_external_decoder(self):
+        for external in ((True, False) if zstd else (True,)):
+            for case in ("valid", "bad-hash", "corrupt", "unsafe"):
+                with tempfile.TemporaryDirectory(prefix="rc01-zstd-") as directory:
+                    sandbox = Sandbox(directory, "pinned-local", case)
+                    sandbox.decoder_path(external)
+                    path = sandbox.env["PATH"]
+                    self.assertEqual(bool(shutil.which("zstd", path=path)), external)
+                    if not external:
+                        self.assertIsNone(shutil.which("unzstd", path=path))
+                    for entry in ("verify_inputs", "replay"):
+                        with self.subTest(external=external, case=case, entry=entry):
+                            result, output = getattr(sandbox, entry)()
+                            source = output / "src/backports-7.2" if entry == "verify_inputs" else output
+                            if case == "valid":
+                                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                                self.assert_replayed(source, sandbox.expected, sandbox.excluded)
+                                continue
+                            self.assertNotEqual(result.returncode, 0, result.stdout)
+                            if entry == "verify_inputs":
+                                self.assertFalse((output / "env.sh").exists())
+                            if case == "bad-hash":
+                                self.assertRegex(result.stderr, r"(?i)hash|sha256|digest")
+                            self.assertFalse((source / "outside").is_symlink())
 
 
 @unittest.skipUnless(GIT, "git is required for the replay sandbox")
