@@ -96,10 +96,10 @@ else:
         self.write("target/linux/generic/kernel-6.18", f"LINUX_VERSION-6.18 = .{sublevel}\n")
         self.write("package/kernel/mac80211/Makefile", f"PKG_SOURCE_VERSION:={backports}\n")
 
-    def trees(self, sublevel, backports, base=None):
+    def trees(self, sublevel, backports, base=None, variant=None):
         base = base or self.build
         kernel = base / f"linux-6.18.{sublevel}"
-        wireless = base / f"backports-{backports}"
+        wireless = (base / variant if variant else base) / f"backports-{backports}"
         if sublevel:
             self.write(kernel / "Makefile", f"VERSION = 6\nPATCHLEVEL = 18\nSUBLEVEL = {sublevel}\n")
             self.write(kernel / "scripts/faddr2line", "#!/bin/sh\necho ppe_ds.c:42\n")
@@ -158,6 +158,11 @@ else:
                 self.pin(sublevel, wireless)
                 result = self.run_step()
                 self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_variant_backports_tree_matches_openwrt_layout(self):
+        current = self.trees("67", "7.2", variant="mac80211-regular")
+        self.trees("60", "7.1", variant="mac80211-regular")
+        self.assert_selected(*current)
 
     def test_duplicate_pinned_trees_are_ambiguous(self):
         self.trees("67", "7.2")
