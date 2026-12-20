@@ -110,8 +110,8 @@ BV=$(pin "$TREE/package/kernel/mac80211/Makefile" PKG_SOURCE_VERSION)
 BH=$(pin "$TREE/package/kernel/mac80211/Makefile" PKG_HASH)
 fetch "backports-$BV.tar.zst" "$BH" "https://github.com/openwrt/backports/releases/download/backports-v$BV/backports-$BV.tar.zst"
 rm -rf "$W/src/backports-$BV"
-tar -C "$W/src" --zstd -xf "$W/dl/backports-$BV.tar.zst"
-python3 -B "$TREE/scripts/rc01-wireless-patches.py" "$W/src/backports-$BV" "$W/replay.log"
+python3 -B "$TREE/scripts/rc01-wireless-patches.py" --archive "$W/dl/backports-$BV.tar.zst" \
+	"$W/src/backports-$BV" "$W/replay.log"
 
 # Read the pinned LuCI objects even when the local feed has uncommitted edits.
 LC=$(sed -n 's/^src-git luci [^^]*\^//p' "$TREE/config/rc01/feeds.conf")
