@@ -1,0 +1,16 @@
+Subject: [PATCH] wifi: ath12k: read HTT producer_full from the SRING counters
+
+The upper half of head_tail_ptr is the tail pointer. The producer full
+counter shares sring_stat with the consumer empty counter.
+
+--- a/drivers/net/wireless/ath/ath12k/debugfs_htt_stats.c
++++ b/drivers/net/wireless/ath/ath12k/debugfs_htt_stats.c
+@@ -2097,7 +2097,7 @@ ath12k_htt_print_sring_stats_tlv(const void *tag_buf, u16 tag_len,
+ 			 u32_get_bits(sring_stat,
+ 				      ATH12K_HTT_SRING_STATS_CONSUMER_EMPTY));
+ 	len += scnprintf(buf + len, buf_len - len, "producer_full = %u\n",
+-			 u32_get_bits(head_tail_ptr,
++			 u32_get_bits(sring_stat,
+ 				      ATH12K_HTT_SRING_STATS_PRODUCER_FULL));
+ 	len += scnprintf(buf + len, buf_len - len, "prefetch_count = %u\n",
+ 			 u32_get_bits(tail_ptr, ATH12K_HTT_SRING_STATS_PREFETCH_COUNT));

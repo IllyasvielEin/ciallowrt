@@ -1,0 +1,28 @@
+Subject: [PATCH] wifi: ath12k: use a 1 ms monitor destination timer on RC01
+
+Limit the timer change to QCN9274 monitor destination rings on the
+Xiaomi BE10000. Keep the one-entry batch threshold and MSI settings.
+
+--- a/drivers/net/wireless/ath/ath12k/dp.c
++++ b/drivers/net/wireless/ath/ath12k/dp.c
+@@ -4,6 +4,8 @@
+  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  */
+ 
++#include <linux/of.h>
++
+ #include "core.h"
+ #include "dp_tx.h"
+ #include "hif.h"
+@@ -330,6 +332,11 @@ int ath12k_dp_srng_setup(struct ath12k_base *ab, struct dp_srng *ring,
+ 		params.intr_batch_cntr_thres_entries =
+ 					HAL_SRNG_INT_BATCH_THRESHOLD_OTHER;
+ 		params.intr_timer_thres_us = HAL_SRNG_INT_TIMER_THRESHOLD_OTHER;
++		if (type == HAL_RXDMA_MONITOR_DST &&
++		    (ab->hw_rev == ATH12K_HW_QCN9274_HW10 ||
++		     ab->hw_rev == ATH12K_HW_QCN9274_HW20) &&
++		    of_machine_is_compatible("xiaomi,be10000"))
++			params.intr_timer_thres_us = 1000;
+ 		break;
+ 	case HAL_RXDMA_DIR_BUF:
+ 		break;

@@ -81,7 +81,9 @@
       "id": "RC01-WIRELESS-PERF",
       "paths": [
         "package/kernel/mac80211/patches/ath12k/930-ath12k-separate-qcn9274-monitor-irq-from-ds.patch",
-        "package/kernel/mac80211/patches/ath12k/931-ath12k-skip-zero-ds-tx-stat-atomics.patch"
+        "package/kernel/mac80211/patches/ath12k/931-ath12k-skip-zero-ds-tx-stat-atomics.patch",
+        "package/kernel/mac80211/patches/ath12k/932-ath12k-fix-htt-sring-stats-producer-full.patch",
+        "package/kernel/mac80211/patches/ath12k/933-ath12k-increase-rc01-mon-dest-irq-timer.patch"
       ]
     },
     {
