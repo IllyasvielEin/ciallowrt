@@ -99,10 +99,9 @@ jobs:
         with:
           path: &staging_paths |
             staging_dir/host
-            staging_dir/hostpkg
             staging_dir/toolchain-*
-            staging_dir/.prepared
-          key: rc01-staging-v1-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('tools/**', 'toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'config/rc01/feeds.conf') }}-${{ inputs.go_bootstrap }}
+          # Package hosts depend on the feeds and on uncached build_dir stamps.
+          key: rc01-staging-v2-${{ runner.os }}-${{ runner.arch }}-ubuntu24-qualcommbe-ipq95xx-${{ hashFiles('tools/**', 'toolchain/**', 'include/**', 'rules.mk', 'config/Config*.in', 'target/linux/generic/kernel-6.18', 'target/linux/generic/*-6.18/**', 'target/linux/generic/files/**', 'target/linux/qualcommbe/Makefile', 'target/linux/qualcommbe/ipq95xx/target.mk', 'defconfig/qualcommbe-rc01.config') }}
 
       - name: Restore host BusyBox for regression fixtures
         id: busybox
@@ -238,9 +237,8 @@ jobs:
         if: steps.staging.outputs.cache-hit == 'true'
         shell: bash
         run: |
-          touch staging_dir/.prepared staging_dir/host/.prepared staging_dir/host/stamp/.* \
-            staging_dir/hostpkg/.prepared staging_dir/hostpkg/stamp/.* \
-            staging_dir/toolchain-*/.prepared staging_dir/toolchain-*/stamp/.* 2>/dev/null || true
+          touch -c staging_dir/host/.prepared staging_dir/host/stamp/.* \
+            staging_dir/toolchain-*/.prepared staging_dir/toolchain-*/stamp/.*
 
       - name: Build firmware
         id: build

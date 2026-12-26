@@ -257,7 +257,7 @@ class WorkflowContract(unittest.TestCase):
     def test_cache_identity_and_honk_toolchain(self):
         self.assertGreaterEqual(self.text.count("uses: actions/cache/restore@"), 6)
         self.assertNotIn("uses: actions/cache@", self.text)
-        for prefix in ("rc01-dl-${{ runner.os }}-", "rc01-ccache-v3-", "rc01-staging-v1-",
+        for prefix in ("rc01-dl-${{ runner.os }}-", "rc01-ccache-v3-", "rc01-staging-v2-",
                        "rc01-busybox-v1-", "rc01-honk-cargo-v2-", "rc01-gobuild-v1-"):
             self.assertIn(prefix, self.text)
         for line in self.text.splitlines():
@@ -270,6 +270,19 @@ class WorkflowContract(unittest.TestCase):
         self.assertIn("aarch64-unknown-linux-musl", self.text)
         self.assertIn("rust-src,llvm-tools", self.text)
         self.assertIn("validate-rc01-honk-kernel.sh", self.text)
+
+    def test_staging_is_independent_of_package_feeds_and_bootstrap(self):
+        cache = self.text.split("        id: staging\n", 1)[1].split("      - ", 1)[0]
+        self.assertIn("staging_dir/host\n", cache)
+        self.assertIn("staging_dir/toolchain-*", cache)
+        for source in ("tools/**", "toolchain/**", "include/**", "rules.mk", "target/linux/generic/",
+                       "target/linux/qualcommbe/Makefile", "defconfig/qualcommbe-rc01.config"):
+            self.assertIn(source, cache)
+        for unrelated in ("feeds.conf", "go_bootstrap", "hostpkg", "restore-keys:"):
+            self.assertNotIn(unrelated, cache)
+        refresh = self.text.split("name: Refresh restored staging timestamps", 1)[1].split("      - ", 1)[0]
+        self.assertIn("steps.staging.outputs.cache-hit == 'true'", refresh)
+        self.assertNotIn("hostpkg", refresh)
 
     def test_build_metadata_records_feed_commits_and_patch_digests(self):
         for text in ("for feed in packages luci routing nikki daeuniverse", "git -C \"feeds/$feed\" rev-parse HEAD",
