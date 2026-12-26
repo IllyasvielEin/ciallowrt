@@ -185,7 +185,7 @@ jobs:
           mkdir -p "$HOME/.cache/rc01-busybox"
           cp -f "$BUSYBOX" "$cached_bb"
           printf 'BUSYBOX=%s\n' "$cached_bb" >> "$GITHUB_ENV"
-          python3 -B -m unittest discover -s tests/rc01 -v
+          python3 -B scripts/test-rc01.py
           rm -rf "$RUNNER_TEMP/rc01-test-host"
 
       - name: Read honk toolchain pins

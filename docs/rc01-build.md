@@ -61,8 +61,11 @@ CialloWrt 全量固件编译只在 GitHub Actions 中执行，严禁在本地开
 ```sh
 python3 -B scripts/rc01-layout.py --check-generated
 sh scripts/prepare-rc01.sh
-python3 -B -m unittest discover -s tests/rc01 -v
+python3 -B scripts/test-rc01.py
 ```
+
+完整回归最多使用 4 个进程，默认报告失败详情、跳过原因和汇总。用 `-j 1` 限制并发，`-v` 查看每项结果。
+单个模块仍可用 `python3 -B -m unittest discover -s tests/rc01 -p test_images.py -v`。
 
 下载同一次构建的镜像后，可用 `python3 -B scripts/verify-rc01-images.py "$target_dir"` 复核。
 

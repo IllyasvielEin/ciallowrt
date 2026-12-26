@@ -11,10 +11,10 @@
 夹具用法及产物输入详见 [RC01 构建文档](docs/rc01-build.md)。在仓库根目录运行单测：
 
 ```sh
-python3 -B -m unittest discover -s tests/rc01 -v
+python3 -B scripts/test-rc01.py
 ```
 
-- 单文件用 discover 的 `-p 'test_*.py'`，将模式换成目标文件名。
+- 完整回归最多并行 4 个进程，支持 `-j 1` 和 `-v`。单文件用 `python3 -B -m unittest discover -s tests/rc01 -p 'test_*.py' -v`，将模式换成目标文件名。
 - 需要 BusyBox 或源码夹具时，先准备输入，再在同一 shell 运行单测。
 
 ```sh
