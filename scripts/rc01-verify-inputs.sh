@@ -117,12 +117,20 @@ fi
 
 # Host ucode at the package pin, with the package's host module selection.
 # Installed to a prefix so test -L stubs take precedence over native modules.
-UC=$(pin "$TREE/package/utils/ucode/Makefile" PKG_SOURCE_VERSION)
+recipe="$TREE/package/utils/ucode/Makefile"
+UC=$(pin "$recipe" PKG_SOURCE_VERSION)
+uc_date=$(pin "$recipe" PKG_SOURCE_DATE | sed 's/-/./g')
+uc_archive="$TREE/dl/ucode-$uc_date~$(printf '%.8s' "$UC").tar.zst"
 rm -rf "$W/ucode"
-git init -q "$W/ucode/src"
-git -C "$W/ucode/src" fetch -q --depth 1 https://github.com/ucode-lang/ucode.git "$UC"
-git -C "$W/ucode/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
-test "$(git -C "$W/ucode/src" rev-parse HEAD)" = "$UC"
+if command -v zstd >/dev/null && hashok "$(pin "$recipe" PKG_MIRROR_HASH)" "$uc_archive"; then
+	mkdir -p "$W/ucode/src"
+	tar -xf "$uc_archive" --strip-components=1 -C "$W/ucode/src"
+else
+	git init -q "$W/ucode/src"
+	git -C "$W/ucode/src" fetch -q --depth 1 https://github.com/ucode-lang/ucode.git "$UC"
+	git -C "$W/ucode/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
+	test "$(git -C "$W/ucode/src" rev-parse HEAD)" = "$UC"
+fi
 cmake -S "$W/ucode/src" -B "$W/ucode/build" -DCMAKE_INSTALL_PREFIX="$W/ucode/prefix" \
 	-DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_RPATH="$W/ucode/prefix/lib" \
 	-DFS_SUPPORT=ON -DMATH_SUPPORT=ON -DSTRUCT_SUPPORT=ON -DDEBUG_SUPPORT=ON -DZLIB_SUPPORT=ON \

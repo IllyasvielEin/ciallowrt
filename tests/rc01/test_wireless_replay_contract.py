@@ -318,6 +318,29 @@ class WirelessReplaySource(unittest.TestCase):
 
 
 @unittest.skipUnless(GIT, "git is required for the replay sandbox")
+class PinnedUcodeReuse(unittest.TestCase):
+    def test_verified_archive_avoids_fetch_and_bad_digest_falls_back_to_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Sandbox(directory, "pinned-local")
+            recipe = sandbox.tree / "package/utils/ucode/Makefile"
+            pin = recipe.read_text().strip().split(":=")[1]
+            name = "ucode-2026.01.02~" + pin[:8]
+            archive = sandbox.tree / "dl" / (name + ".tar.zst")
+            digest = write_tar(archive, name, {"CMakeLists.txt": "archive\n"}, "w:zst" if zstd else "w")
+            recipe.write_text(recipe.read_text() + f"PKG_SOURCE_DATE:=2026-01-02\nPKG_MIRROR_HASH:={digest}\n")
+            result, work = sandbox.verify_inputs()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(UCODE_URL, sandbox.log.read_text())
+            source = work / "ucode/src/CMakeLists.txt"
+            self.assertEqual(source.read_text(), "archive\n")
+            archive.write_bytes(b"invalid")
+            result, _ = sandbox.verify_inputs()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("git " + UCODE_URL, sandbox.log.read_text())
+            self.assertEqual(source.read_text(), "project(ucode C)\n")
+
+
+@unittest.skipUnless(GIT, "git is required for the replay sandbox")
 class PinnedLuciReuse(unittest.TestCase):
     def prepare(self, mode):
         directory = tempfile.TemporaryDirectory(prefix="rc01-luci-reuse-")
