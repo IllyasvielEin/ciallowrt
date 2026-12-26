@@ -69,7 +69,8 @@ python3 -B -m unittest discover -s tests/rc01 -v
 构建前回归先运行 `sh scripts/rc01-verify-inputs.sh --busybox-only /tmp/rc01-test-host`，
 再执行 `. /tmp/rc01-test-host/env.sh`。该模式只构建测试用 host BusyBox，不准备内核或无线源码。
 CI 将同一 `BUSYBOX` 绝对路径传给构建前及构建后的回归；系统 BusyBox 的 ash 内建 sleep 可能绕过测试桩。
-构建前允许缺少尚未构建的源码和工具而跳过对应用例，最终回归仍须零失败、零错误、零跳过。
+CI 在编译前从下载目录校验并解包固定的 firewall4，应用本树补丁后用夹具运行回归。
+编译后仍使用实际构建目录和主机 ucode 重跑 firewall4，要求零失败、零错误、零跳过。
 
 风扇内存回归按实际完成的发布次数采样，保留增长门槛和执行超时；不得用调用次数替代实际发布数量，也不得绕过最终验收门槛。
 

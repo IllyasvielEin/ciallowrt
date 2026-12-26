@@ -1,8 +1,10 @@
 """Run the workflow build step with a tiny make executable; never compile firmware."""
 from pathlib import Path
+import hashlib
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import re
@@ -208,6 +210,36 @@ class WorkflowContract(unittest.TestCase):
         self.assertLess(self.text.index("verify-rc01-images.py"), self.text.index("Upload verified images"))
         self.assertNotIn("unverified-images", self.text)
         self.assertNotIn("secrets.", self.text)
+
+    def test_source_checks_use_the_verified_patched_firewall4_download(self):
+        before = self.text.split("      - name: Build firmware", 1)[0]
+        step = before.split("      - name: Run source-level regression checks", 1)[1].split("      - ", 1)[0]
+        self.assertIn("export RC01_FIREWALL4_SOURCE=", step)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            package = work / "package/network/config/firewall4"
+            (package / "patches").mkdir(parents=True)
+            (package / "patches/01-fix.patch").write_text("--- a/fw4\n+++ b/fw4\n@@ -1 +1 @@\n-old\n+new\n")
+            (work / "scripts").symlink_to(ROOT / "scripts")
+            (work / "dl").mkdir()
+            (work / "fw4").write_text("old\n")
+            archive = work / "dl/firewall4-test.tar.zst"
+            with tarfile.open(archive, "w") as tar:
+                tar.add(work / "fw4", arcname="firewall4-test/fw4")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (package / "Makefile").write_text("PKG_MIRROR_HASH:=" + digest + "\n")
+            fixture.executable(work / "make", 'test "$6" = val.PKG_SOURCE\necho firewall4-test.tar.zst\n')
+            env = clean_environ() | {"PATH": directory + os.pathsep + os.environ["PATH"],
+                                     "RUNNER_TEMP": directory}
+            start = step.index("fw4=package/network/config/firewall4")
+            command = step[start:step.index("\n\n", start)] + '\ncat "$RC01_FIREWALL4_SOURCE/fw4"'
+            result = subprocess.run(["bash", "-euc", command], cwd=work, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.rstrip().endswith("new"))
+            archive.write_bytes(b"invalid")
+            result = subprocess.run(["bash", "-euc", command], cwd=work, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FAILED", result.stdout)
 
     def test_image_verifier_runs_and_propagates_failure_through_tee(self):
         step = self.text.split("      - name: Verify partition layout and image budget", 1)[1].split("      - ", 1)[0]
