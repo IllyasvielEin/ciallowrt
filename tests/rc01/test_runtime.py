@@ -1,5 +1,6 @@
 """Exercise read-only preflight and fan fault handling against fake sysfs."""
 from pathlib import Path
+from functools import cache
 import os
 import struct
 import json
@@ -135,15 +136,10 @@ class Runtime(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_environment_map_comments_and_tool_numeric_semantics(self):
-        self.layout()
-        shells = [["sh"]] + ([[BUSYBOX, "sh"]] if BUSYBOX else [])
-        for name, entry, expected in ENV_MAP_CASES:
-            for comment in ("", " # verified map"):
-                for shell in shells:
-                    with self.subTest(case=name, comment=comment, shell=shell):
-                        self.write("fw_env.config", "# header\n\n" + entry + comment)
-                        result = self.preflight(shell=shell)
-                        self.assertEqual(result.returncode == 0, expected, result.stderr)
+        for shell in [None, BUSYBOX] if BUSYBOX else [None]:
+            for name, comment, _, expected, result in environment_map_results(shell):
+                with self.subTest(case=name, comment=comment, shell=shell):
+                    self.assertEqual(result.returncode == 0, expected, result.stderr)
 
     def test_wrong_environment_size_is_rejected(self):
         self.layout(); self.write("fw_env.config", "/dev/mtd12 0x0 0x40000 0x20000 2")
@@ -295,6 +291,25 @@ class Runtime(unittest.TestCase):
         for used in (95, 96, 4097, 2**32 + 96):
             with self.subTest(used=used):
                 self.assertEqual(self.upgrade_image(used=used).returncode == 0, used == 96)
+
+
+@cache
+def environment_map_results(busybox):
+    """Share the fixed shell matrix with the ucode parity test in this process only."""
+    runtime = Runtime()
+    runtime.setUp()
+    try:
+        runtime.layout()
+        results = []
+        for name, entry, expected in ENV_MAP_CASES:
+            for comment in ("", " # verified map"):
+                mapping = "# header\n\n" + entry + comment
+                runtime.write("fw_env.config", mapping)
+                result = runtime.preflight(shell=[busybox, "sh"] if busybox else None)
+                results.append((name, comment, mapping, expected, result))
+        return tuple(results)
+    finally:
+        runtime.doCleanups()
 
 
 if __name__ == "__main__":
