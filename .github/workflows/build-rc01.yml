@@ -110,7 +110,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: &busybox_paths ~/.cache/rc01-busybox
-          key: rc01-busybox-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package/utils/busybox/**', 'scripts/rc01-verify-inputs.sh') }}
+          key: rc01-busybox-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package/utils/busybox/**', 'scripts/rc01-host-busybox.sh', 'scripts/patch-kernel.sh') }}
 
       - name: Check generated partition layout
         run: python3 -B scripts/rc01-layout.py --check-generated

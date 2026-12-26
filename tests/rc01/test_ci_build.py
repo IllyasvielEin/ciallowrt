@@ -290,7 +290,7 @@ class WorkflowContract(unittest.TestCase):
         self.assertGreaterEqual(self.text.count("uses: actions/cache/restore@"), 6)
         self.assertNotIn("uses: actions/cache@", self.text)
         for prefix in ("rc01-dl-${{ runner.os }}-", "rc01-ccache-v3-", "rc01-staging-v2-",
-                       "rc01-busybox-v1-", "rc01-honk-cargo-v2-", "rc01-gobuild-v1-"):
+                       "rc01-busybox-v2-", "rc01-honk-cargo-v2-", "rc01-gobuild-v1-"):
             self.assertIn(prefix, self.text)
         for line in self.text.splitlines():
             if line.strip().startswith("key: rc01-"):
@@ -315,6 +315,15 @@ class WorkflowContract(unittest.TestCase):
         refresh = self.text.split("name: Refresh restored staging timestamps", 1)[1].split("      - ", 1)[0]
         self.assertIn("steps.staging.outputs.cache-hit == 'true'", refresh)
         self.assertNotIn("hostpkg", refresh)
+
+    def test_busybox_key_tracks_its_build_recipe_only(self):
+        key, = [line for line in self.text.splitlines() if "key: rc01-busybox-" in line]
+        recipe = "scripts/rc01-host-busybox.sh"
+        for source in ("package/utils/busybox/**", "scripts/patch-kernel.sh", recipe):
+            self.assertIn(source, key)
+        self.assertNotIn("scripts/rc01-verify-inputs.sh", key)
+        self.assertIn(recipe, (ROOT / "scripts/rc01-verify-inputs.sh").read_text())
+        self.assertIn("CONFIG_FEATURE_PREFER_APPLETS is not set", (ROOT / recipe).read_text())
 
     def test_build_metadata_records_feed_commits_and_patch_digests(self):
         for text in ("for feed in packages luci routing nikki daeuniverse", "git -C \"feeds/$feed\" rev-parse HEAD",
