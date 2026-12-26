@@ -858,12 +858,17 @@ sub update {
 	$ENV{SCAN_COOKIE} = $$;
 	$ENV{OPENWRT_VERBOSE} = 's';
 
-	getopts('ahifrs', \%opts);
+	getopts('ahifnrs', \%opts);
 	%argv_feeds = map { $_ => 1 } @ARGV;
 
 	if ($opts{h}) {
 		usage();
 		return 0;
+	}
+
+	if ($opts{i} && $opts{n}) {
+		warn "Cannot request both index-only and no index.\n";
+		return 1;
 	}
 
 	if ($opts{f} && ($opts{r} || $opts{s})) {
@@ -882,7 +887,7 @@ sub update {
 		if (not $opts{i}) {
 			update_feed($type, $name, $src, $opts{f}, $opts{r}, $opts{s}, $flags) == 0 or $failed=1;
 		}
-		push @index_feeds, $name;
+		push @index_feeds, $name unless $opts{n};
 	}
 	foreach my $name (@index_feeds) {
 		warn "Create index file './feeds/$name.index' \n";
@@ -946,6 +951,7 @@ Commands:
 	    -r :           Update by rebase. (git only. Useful if local commits exist)
 	    -s :           Update by rebase and autostash. (git only. Useful if local commits and uncommited changes exist)
 	    -i :           Recreate the index only. No feed update from repository is performed.
+	    -n :           Fetch only. Run update -i after applying local patches.
 	    -f :           Force updating feeds even if there are changed, uncommitted files.
 
 	clean:             Remove downloaded/generated files.

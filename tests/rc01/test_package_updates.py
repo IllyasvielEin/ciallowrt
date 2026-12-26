@@ -1,5 +1,7 @@
 """Pinned feeds, controlled patches and their application by prepare-rc01.sh; offline."""
 from pathlib import Path
+import os
+import subprocess
 import re
 import sys
 import tempfile
@@ -28,6 +30,36 @@ def patch_list():
 
 
 class PinnedFeeds(unittest.TestCase):
+    def test_deferred_index_scans_the_patched_source_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "source").mkdir()
+            (work / "source/Makefile").write_text("upstream\n")
+            (work / "feeds.conf").write_text(f"src-cpy demo {work}/source\n")
+            fixture.executable(work / "gmake", """
+                case "$*" in
+                    -v) echo 'GNU Make 4.4' ;;
+                    *SCAN_TARGET=packageinfo*) cat feeds/demo/Makefile >> scans ;;
+                esac
+            """)
+            env = os.environ | {"TOPDIR": directory, "PATH": directory + os.pathsep + os.environ["PATH"]}
+
+            def update(*options):
+                return subprocess.run([ROOT / "scripts/feeds", "update", *options], env=env,
+                                      cwd=work, text=True, capture_output=True)
+
+            self.assertEqual(update("-a", "-n").returncode, 0)
+            self.assertEqual((work / "feeds/demo/Makefile").read_text(), "upstream\n")
+            self.assertFalse((work / "scans").exists())
+            (work / "feeds/demo/Makefile").write_text("patched\n")
+            self.assertEqual(update("-i").returncode, 0)
+            self.assertEqual((work / "scans").read_text(), "patched\n")
+            self.assertEqual(update("-a").returncode, 0)
+            self.assertEqual((work / "scans").read_text(), "patched\nupstream\n")
+            self.assertNotEqual(update("-i", "-n").returncode, 0)
+            (work / "source").rename(work / "missing")
+            self.assertNotEqual(update("-a", "-n").returncode, 0)
+
     def test_every_feed_line_is_a_full_commit_pin_and_only_the_daeuniverse_feed_remains_of_dae(self):
         lines = (ROOT / "config/rc01/feeds.conf").read_text().splitlines()
         for line in lines:
@@ -69,7 +101,7 @@ class PrepareAppliesControlledPatches(unittest.TestCase):
     def test_every_patch_is_checked_then_applied_before_the_package_index_is_built(self):
         result, events = self.prepare()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(events.index("feeds update -a"), events.index("feeds update -i"))
+        self.assertLess(events.index("feeds update -a -n"), events.index("feeds update -i"))
         self.assertIn("GOTOOLCHAIN=local", self.recipe("packages", "lang/golang/golang-compiler.mk"))
         self.assertIn("GOTOOLCHAIN=local", self.recipe("packages", "lang/golang/golang-host-build.mk"))
         tailscale = self.recipe("packages", "net/tailscale/Makefile")
@@ -88,11 +120,12 @@ class PrepareAppliesControlledPatches(unittest.TestCase):
 
         result, events = run("--feeds-only")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(events, ["feeds update -a"])
+        self.assertEqual(events, ["feeds update -a -n"])
         self.assertFalse((self.project / ".config").exists())
         result, events = run("--skip-feeds")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("feeds update -a", events)
+        self.assertFalse(any(event.startswith("feeds update -a") for event in events))
+        self.assertEqual(events.count("feeds update -i"), 1)
         self.assertIn("validate", events)
         self.assertTrue(any("install -p daeuniverse honk luci-app-honk" in e for e in events))
 

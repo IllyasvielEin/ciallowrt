@@ -16,7 +16,7 @@ python3 -B scripts/rc01-layout.py --check-generated
 case "$#:${1-}" in
 	0:|1:--feeds-only)
 		cp config/rc01/feeds.conf feeds.conf
-		./scripts/feeds update -a
+		./scripts/feeds update -a -n
 		;;
 	1:--skip-feeds) cmp config/rc01/feeds.conf feeds.conf ;;
 	*) echo "Usage: $0 [--feeds-only|--skip-feeds]" >&2; exit 2 ;;

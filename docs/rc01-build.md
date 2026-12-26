@@ -42,11 +42,11 @@ APPSBLENV 分区为 512 KiB，擦除块 128 KiB，环境工具搜索范围为两
   `golang/` 修改 packages 的 `lang/golang/*.mk`（编译器与主机 Go 使用本地工具链），
   `packages/` 将 Tailscale、Mihomo 升到审核过的版本（Mihomo 补丁同时让构建时间取 `SOURCE_DATE_EPOCH`），
   `honk/` 修改 daeuniverse feed 的 `honk/Makefile`（见下文 honk）。
-- `scripts/prepare-rc01.sh` 在 `./scripts/feeds update -a` 之后，确认需要打补丁的 feed 位于固定提交，
+- `scripts/prepare-rc01.sh` 用 `./scripts/feeds update -a -n` 只拉取源码，确认各 feed 位于固定提交，
   再对每个补丁依次执行 `git -C feeds/<feed> apply --check <补丁>` 与 `git apply`；
   已应用的补丁（反向检查通过）跳过，任何补丁不能干净应用都立即失败。新增受控补丁时
   在该脚本的 `rc01_patches` 列表中加一行。
-- 之后脚本安装所选软件包根、合并 `defconfig/qualcommbe-rc01.config`、选择 Go bootstrap、
+- 补丁全部通过后，脚本用 `./scripts/feeds update -i` 建一次索引，再安装所选软件包根、合并 `defconfig/qualcommbe-rc01.config`、选择 Go bootstrap、
   执行 `make defconfig`、`scripts/validate-rc01-config.sh` 与 rc01-platform 配方预检。
   `SOURCE_DATE_EPOCH` 沿用 OpenWrt 的 `scripts/get_source_date_epoch.sh`（仓库 HEAD 提交时间）。
 - 软件包中不含 dae/daed/daede 的任何形式；`validate-rc01-config.sh` 会拒绝它们及 `vmlinux-btf`、`vmlinux-btf-builtin`。
