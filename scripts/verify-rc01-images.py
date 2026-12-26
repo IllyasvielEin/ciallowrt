@@ -462,6 +462,15 @@ def ubi_crc(data: bytes) -> int:
     return zlib.crc32(data) ^ 0xFFFFFFFF
 
 
+def factory_blocks(path: Path, size: int):
+    with path.open("rb") as stream:
+        for _ in range(size // PEB):
+            block = stream.read(PEB)
+            require(len(block) == PEB, "truncated factory UBI")
+            yield block
+        require(not stream.read(1), "factory UBI grew during verification")
+
+
 def verify_factory(path: Path, kernel: bytes, root: bytes) -> dict:
     # mksquashfs uses -nopad. sysupgrade-tar.sh adds zeroes to a 1 KiB
     # boundary, whereas ubinize stores the raw filesystem followed by 0xff.
@@ -472,14 +481,15 @@ def verify_factory(path: Path, kernel: bytes, root: bytes) -> dict:
             "unexpected sysupgrade rootfs alignment")
     require(root[used:] == b"\0" * (len(root) - used),
             "unexpected sysupgrade rootfs padding")
-    blob = path.read_bytes()
-    require(bool(blob) and len(blob) % PEB == 0, "factory UBI is not PEB-aligned")
-    require(len(blob) <= (PARTITION_PEBS - RESERVE_PEBS) * PEB, "factory UBI exceeds NAND budget")
-    volumes: dict[int, dict[int, bytes]] = {}
+    size = path.stat().st_size
+    require(size and size % PEB == 0, "factory UBI is not PEB-aligned")
+    require(size <= (PARTITION_PEBS - RESERVE_PEBS) * PEB, "factory UBI exceeds NAND budget")
+    payloads = (("kernel", kernel, len(kernel)), ("rootfs", root, used))
+    volumes: list[set[int]] = [set(), set(), set()]
     tables = []
-    for offset in range(0, len(blob), PEB):
-        block = blob[offset:offset + PEB]
-        if block == b"\xff" * PEB:
+    erased = b"\xff" * PEB
+    for block in factory_blocks(path, size):
+        if block == erased:
             continue
         require(block[:4] == b"UBI#" and block[4] == 1, "bad UBI EC header")
         require(ubi_crc(block[:60]) == struct.unpack_from(">I", block, 60)[0], "UBI EC CRC mismatch")
@@ -493,12 +503,19 @@ def verify_factory(path: Path, kernel: bytes, root: bytes) -> dict:
         vol_id, lnum = struct.unpack_from(">II", header, 8)
         data = block[data_offset:]
         if vol_id == 0x7FFFEFFF:
-            tables.append(data)
+            tables.append(data[:3 * 172])
             continue
         require(vol_id in (0, 1, 2), "unexpected factory UBI volume ID")
-        blocks = volumes.setdefault(vol_id, {})
+        blocks = volumes[vol_id]
         require(lnum not in blocks, "duplicate UBI logical block")
-        blocks[lnum] = data
+        blocks.add(lnum)
+        # Physical blocks may be out of order. Compare directly at the logical offset.
+        if vol_id != 2:
+            name, payload, length = payloads[vol_id]
+            start = lnum * LEB
+            expected = payload[start:min(start + LEB, length)]
+            require(data.startswith(expected), f"factory/sysupgrade {name} payload mismatch")
+            require(not data[len(expected):].strip(b"\xff"), "unexpected data after UBI payload")
     require(len(tables) == 2, "expected two UBI volume tables")
     for table in tables:
         for index, name in enumerate((b"kernel", b"rootfs", b"rootfs_data")):
@@ -508,15 +525,12 @@ def verify_factory(path: Path, kernel: bytes, root: bytes) -> dict:
             require(record[16:16 + name_length] == name, "UBI kernel/rootfs/data IDs changed")
             if index == 2:
                 require(record[144] & 1, "rootfs_data must autoresize")
-    require(tables[0][:3 * 172] == tables[1][:3 * 172], "UBI volume-table copies differ")
-    for index, expected in ((0, kernel), (1, root[:used])):
-        blocks = volumes.get(index, {})
-        require(sorted(blocks) == list(range(len(blocks))) and bool(blocks), "incomplete UBI payload")
-        actual = b"".join(blocks[number] for number in sorted(blocks))
-        name = "kernel" if index == 0 else "rootfs"
-        require(actual[:len(expected)] == expected, f"factory/sysupgrade {name} payload mismatch")
-        require(actual[len(expected):].strip(b"\xff") == b"", "unexpected data after UBI payload")
-    return {"factory_bytes": len(blob), "ubi_volume_ids": {"kernel": 0, "rootfs": 1, "rootfs_data": 2}}
+    require(tables[0] == tables[1], "UBI volume-table copies differ")
+    for index, (name, _, length) in enumerate(payloads):
+        blocks = volumes[index]
+        require(blocks and max(blocks) + 1 == len(blocks), "incomplete UBI payload")
+        require(len(blocks) * LEB >= length, f"factory/sysupgrade {name} payload mismatch")
+    return {"factory_bytes": size, "ubi_volume_ids": {"kernel": 0, "rootfs": 1, "rootfs_data": 2}}
 
 
 def verify_runtime_payload(root: bytes) -> dict:

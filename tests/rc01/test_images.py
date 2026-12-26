@@ -342,7 +342,9 @@ class Images(unittest.TestCase):
             return bytes(out)
 
         payload = block(0x7FFFEFFF, 0, table) + block(0x7FFFEFFF, 1, table)
-        payload += block(0, 0, kernel) + block(1, 0, root)
+        payload += block(0, 0, kernel)
+        for offset in range(0, len(root), images.LEB):
+            payload += block(1, offset // images.LEB, root[offset:offset + images.LEB])
         path = self.work / "factory.ubi"; path.write_bytes(payload)
         return path
 
@@ -363,6 +365,21 @@ class Images(unittest.TestCase):
         path = self.factory(kernel, root)
         with self.assertRaisesRegex(images.VerificationError, "payload mismatch"):
             images.verify_factory(path, kernel, root[:-1] + b"x")
+
+    def test_factory_uses_logical_order_and_requires_the_whole_payload(self):
+        kernel = self.fit()
+        root = rootfs(images.LEB + 1024)[:-1] + b"x"
+        path = self.factory(kernel, root)
+        blob, size = path.read_bytes(), images.PEB
+        head, first, last = blob[:-2 * size], blob[-2 * size:-size], blob[-size:]
+        path.write_bytes(head + last + first)
+        images.verify_factory(path, kernel, root)
+        for name, blocks in (("missing first", last), ("missing last", first),
+                             ("duplicate", first + last + first), ("partial", first + last[:-1]),
+                             ("bad padding", first + last[:-1] + b"x")):
+            with self.subTest(name=name), self.assertRaises(images.VerificationError):
+                path.write_bytes(head + blocks)
+                images.verify_factory(path, kernel, root)
 
     def test_sysupgrade_zero_padding_is_distinct_from_ubi_erased_padding(self):
         kernel, root = self.fit(), rootfs(4097)
