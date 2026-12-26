@@ -158,6 +158,9 @@ class Sandbox:
         self.log.write_text("")
         stub(bin_dir / "git", f"""#!{sys.executable}
 import json, os, re, sys
+if sys.argv[1:2] == ["apply"]:
+    with open({str(self.root / "apply.log")!r}, "a") as log:
+        log.write("apply\\n")
 args = []
 for arg in sys.argv[1:]:
     if re.match(r"(https?|git|ssh)://|git@", arg):
@@ -289,6 +292,17 @@ class WirelessReplaySource(unittest.TestCase):
             result, source = sandbox.replay()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assert_replayed(source, sandbox.expected, sandbox.excluded)
+            self.assertEqual((sandbox.root / "apply.log").read_text().splitlines(), ["apply", "apply"])
+
+    def test_failed_batch_still_reports_the_first_bad_patch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox = Sandbox(directory, "pinned-local")
+            bad = sandbox.tree / "package/kernel/mac80211/patches" / sandbox.expected[2]
+            bad.write_text(bad.read_text().replace(" start\n", " wrong\n"))
+            result, work = sandbox.verify_inputs()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"failed {bad}", result.stderr)
+            self.assertFalse((work / "env.sh").exists())
 
     @unittest.skipUnless(zstd or shutil.which("zstd"), "need Python 3.14 or zstd to create a real frame")
     def test_zstd_extraction_with_and_without_external_decoder(self):

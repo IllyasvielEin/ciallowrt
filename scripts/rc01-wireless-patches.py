@@ -63,6 +63,23 @@ def patches():
             yield from sorted(directory.glob("*.patch"))
 
 
+def apply(source, batch, log):
+    # Prevent git apply from filtering paths by the outer firmware checkout.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(source.resolve().parent))
+    for patch in batch:
+        print(patch.relative_to(ROOT), file=log)
+    log.flush()
+    result = subprocess.run(["git", "apply", "--verbose", "--whitespace=nowarn", *batch],
+                            cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT)
+    return result.returncode == 0
+
+
+def replay_individually(source, series, log):
+    for patch in series:
+        if not apply(source, [patch], log):
+            raise SystemExit(f"failed {patch}, see {log.name}")
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--archive", type=Path, help="SHA-256 verified backports .tar.zst")
 parser.add_argument("source", type=Path)
@@ -72,16 +89,16 @@ source, log_path = args.source, args.log_path
 if args.archive:
     extract(args.archive, source)
 
-# The default work directory is inside the firmware checkout. Treat backports
-# as a standalone tree so git apply does not filter paths by the outer prefix.
-env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(source.resolve().parent))
-count = 0
+series = list(patches())
 with log_path.open("w") as log:
-    for patch in patches():
-        print(patch.relative_to(ROOT), file=log, flush=True)
-        result = subprocess.run(["git", "apply", "--verbose", "--whitespace=nowarn", patch],
-                                cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT)
-        if result.returncode:
-            raise SystemExit(f"failed {patch}, see {log_path}")
-        count += 1
-print(f"{count} patches replayed fuzz=0: {source}")
+    if not args.archive:
+        replay_individually(source, series, log)
+    elif series and not apply(source, series, log):
+        # A failed batch may have applied a prefix. Diagnose on a fresh copy
+        # without retrying against the partially patched tree.
+        with tempfile.TemporaryDirectory(dir=source.parent) as work:
+            clean = Path(work) / source.name
+            extract(args.archive, clean)
+            replay_individually(clean, series, log)
+        raise SystemExit(f"batch replay failed, see {log_path}")
+print(f"{len(series)} patches replayed fuzz=0: {source}")
