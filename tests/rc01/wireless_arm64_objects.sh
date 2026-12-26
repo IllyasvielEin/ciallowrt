@@ -40,7 +40,7 @@ make -s -C "$wireless" HOSTCC=cc CC="$CC" YACC='bison -y' LEX=flex olddefconfig
 make -s -C "$wireless" HOSTCC=cc CC="$CC" YACC='bison -y' LEX=flex backport-include/backport/autoconf.h
 # An error hidden by the backports wrapper cannot count as configured.
 test -s "$wireless/backport-include/backport/autoconf.h"
-make -s --eval '-include $(BACKPORT_DIR)/.config' -C "$kernel" O="$obj" M="$wireless" \
+make -s --eval "-include \$(BACKPORT_DIR)/.config" -C "$kernel" O="$obj" M="$wireless" \
     ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" CC="$CC" -j4 \
     drivers/net/wireless/ath/ath12k/core.o drivers/net/wireless/ath/ath12k/qmi.o \
     drivers/net/wireless/ath/ath12k/ce.o drivers/net/wireless/ath/ath12k/hal.o \

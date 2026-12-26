@@ -115,7 +115,7 @@ grep -Fq 'ATH12K_PPE_DS_SUPPORT' package/kernel/mac80211/ath.mk || {
 }
 grep -Fq 'DEVICE_DTS_CONFIG_ALIASES := config@al02-c6' target/linux/qualcommbe/image/ipq95xx.mk || exit 1
 python3 -B scripts/rc01-layout.py --check-generated >/dev/null
-grep -Fq 'include $(TOPDIR)/config/rc01/layout.mk' target/linux/qualcommbe/image/ipq95xx.mk || exit 1
-grep -Fq 'IMAGE_SIZE := $(RC01_ROOTFS_SIZE_KIB)k' target/linux/qualcommbe/image/ipq95xx.mk || exit 1
+grep -Fq "include \$(TOPDIR)/config/rc01/layout.mk" target/linux/qualcommbe/image/ipq95xx.mk || exit 1
+grep -Fq "IMAGE_SIZE := \$(RC01_ROOTFS_SIZE_KIB)k" target/linux/qualcommbe/image/ipq95xx.mk || exit 1
 grep -Fq 'fw_env_strict_crc_required()' package/boot/uboot-tools/patches/015-envtools-strict-crc.patch || exit 1
 echo "RC01 configuration validation passed"

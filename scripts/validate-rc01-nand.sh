@@ -14,7 +14,7 @@ for symbol in MTD_SPI_NAND SPI_QPIC_SNAND; do
 done
 # Reuse the table/comparator/diagnostic checks on the prepared kernel, rather
 # than approving a global three-byte workaround or trusting a patch filename.
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 python3 - "$script_dir/validate-rc01-platform.py" "$kernel_dir" <<'PY'
 import importlib.util
 from pathlib import Path
