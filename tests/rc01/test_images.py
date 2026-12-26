@@ -4,6 +4,7 @@ import tarfile
 import gzip
 import hashlib
 import importlib.util
+import mmap
 from pathlib import Path
 import os
 import shutil
@@ -69,10 +70,14 @@ DTB_SOURCE = '''/dts-v1/;
 '''
 
 
+def write_squashfs_header(blob):
+    blob[:4] = b"hsqs"
+    struct.pack_into("<Q", blob, 40, len(blob))
+
+
 def rootfs(size=4096):
     blob = bytearray(size)
-    blob[:4] = b"hsqs"
-    struct.pack_into("<Q", blob, 40, size)
+    write_squashfs_header(blob)
     return bytes(blob)
 
 
@@ -106,6 +111,13 @@ def write_upgrade(path, members, kernel, root):
 
 
 class Sysupgrade(unittest.TestCase):
+    def test_oversized_image_is_rejected(self):
+        # The budget check reads only the header and length. Leave the payload pages untouched.
+        with mmap.mmap(-1, 200 * 1024 * 1024) as root:
+            write_squashfs_header(root)
+            with self.assertRaisesRegex(images.VerificationError, "32 MiB"):
+                images.image_budget(b"x" * 1000000, root)
+
     def test_members(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "upgrade.tar"
@@ -297,10 +309,6 @@ class Images(unittest.TestCase):
     def test_small_image_keeps_writable_budget(self):
         result = images.image_budget(self.fit(), rootfs())
         self.assertGreaterEqual(result["minimum_estimated_data_leb_bytes"], images.MIN_DATA_BYTES)
-
-    def test_oversized_image_is_rejected(self):
-        with self.assertRaisesRegex(images.VerificationError, "32 MiB"):
-            images.image_budget(b"x" * 1000000, rootfs(200 * 1024 * 1024))
 
     def test_duplicate_alias_is_rejected_by_generator(self):
         result = subprocess.run(["sh", str(ROOT / "scripts/mkits.sh"), "-A", "arm64", "-C", "gzip",
