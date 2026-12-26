@@ -6,10 +6,20 @@ config="${1:-.config}"
 [ -f "$config" ] || { echo "Configuration not found: $config" >&2; exit 1; }
 
 require_y() {
-	grep -Fqx "$1=y" "$config" || { echo "Required symbol is not enabled: $1" >&2; exit 1; }
+	# Match complete lines, then report the first failure in policy order.
+	awk -v symbols="$*" '
+		/=y$/ { enabled[$0] = 1 }
+		END {
+			n = split(symbols, names)
+			for (i = 1; i <= n; i++)
+				if (!(names[i] "=y" in enabled)) {
+					print "Required symbol is not enabled: " names[i]
+					exit 1
+				}
+		}' "$config" >&2
 }
 
-for symbol in \
+require_y \
 	CONFIG_TARGET_qualcommbe CONFIG_TARGET_qualcommbe_ipq95xx \
 	CONFIG_TARGET_qualcommbe_ipq95xx_DEVICE_xiaomi_be10000 \
 	CONFIG_TARGET_ROOTFS_SQUASHFS CONFIG_USE_APK CONFIG_CCACHE \
@@ -42,9 +52,6 @@ for symbol in \
 	CONFIG_PACKAGE_libstdcpp CONFIG_PACKAGE_v2ray-geoip CONFIG_PACKAGE_v2ray-geosite \
 	CONFIG_PACKAGE_honk CONFIG_PACKAGE_luci-app-honk CONFIG_PACKAGE_luci-lib-daeuniverse \
 	CONFIG_PACKAGE_luci-i18n-daeuniverse-zh-cn
-do
-	require_y "$symbol"
-done
 
 # Keep the complete image intact unless a custom defconfig opts out.
 for symbol in CONFIG_PACKAGE_rc01-netled CONFIG_PACKAGE_luci-app-rc01-netled CONFIG_PACKAGE_luci-i18n-rc01-netled-zh-cn
@@ -68,7 +75,22 @@ profiles="$(grep -Ec '^CONFIG_TARGET_.+_DEVICE_.+=y$' "$config" || :)"
 grep -Fqx 'CONFIG_FEED_nikki=m' "$config" || { echo 'Do not mix the Nikki release binary feed into this source build' >&2; exit 1; }
 grep -Fqx 'CONFIG_FEED_daeuniverse=m' "$config" || { echo 'Do not mix the daeuniverse binary feed into this source build' >&2; exit 1; }
 
-for package in \
+reject_packages() {
+	awk -v packages="$*" '
+		/^CONFIG_PACKAGE_.*=[ym]$/ { selected[$0] = 1 }
+		END {
+			n = split(packages, names)
+			for (i = 1; i <= n; i++) {
+				key = "CONFIG_PACKAGE_" names[i]
+				if (key "=y" in selected || key "=m" in selected) {
+					print "Unwanted package selected: " names[i]
+					exit 1
+				}
+			}
+		}' "$config" >&2
+}
+
+reject_packages \
 	luci-app-router-tool luci-i18n-router-tool-zh-cn \
 	mihomo-alpha sing-box luci-app-homeproxy luci-app-openclash \
 	luci-app-passwall luci-app-passwall2 \
@@ -81,12 +103,6 @@ for package in \
 	tcpdump-mini ethtool iw tc-tiny tc-bpf kmod-sched \
 	samba4-server ksmbd-server luci-app-samba4 \
 	miniupnpd miniupnpd-nftables luci-app-upnp
-do
-	if grep -Eq "^CONFIG_PACKAGE_$package=[ym]$" "$config"; then
-		echo "Unwanted package selected: $package" >&2
-		exit 1
-	fi
-done
 
 # honk uses the kernel's own BTF and must not pull in vmlinux-btf (rejected
 # above); it has to come from the pinned daeuniverse source feed.

@@ -506,6 +506,17 @@ class ConfigValidation(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Required symbol is not enabled: CONFIG_PACKAGE_kmod-tcp-bbr", result.stderr)
 
+    def test_config_checks_match_whole_lines_and_report_in_policy_order(self):
+        text = self.config("CONFIG_PACKAGE_dae-extra=y\nCONFIG_PACKAGE_dae=n\n")
+        self.assertEqual(self.validate(text).returncode, 0)
+        bad = text + "CONFIG_PACKAGE_kmod-sched=y\nCONFIG_PACKAGE_dae=m\nCONFIG_PACKAGE_dae=n\n"
+        result = self.validate(bad)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.strip(), "Unwanted package selected: dae")
+        result = self.validate(bad.replace("CONFIG_TARGET_qualcommbe=y\n", "CONFIG_TARGET_qualcommbe=yy\n"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.strip(), "Required symbol is not enabled: CONFIG_TARGET_qualcommbe")
+
     def test_kmod_sched_is_rejected(self):
         for value in ("y", "m"):
             with self.subTest(value=value):
