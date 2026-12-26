@@ -184,7 +184,7 @@ class WorkflowContract(unittest.TestCase):
         actions = re.findall(r"uses: (actions/\S+)", self.text)
         self.assertGreaterEqual(len(actions), 9)
         for action in actions:
-            self.assertRegex(action, r"^actions/[\w-]+@[0-9a-f]{40}$")
+            self.assertRegex(action, r"^actions/[\w-]+(?:/(?:restore|save))?@[0-9a-f]{40}$")
         checkout = self.text.split("uses: actions/checkout@", 1)[1].split("      - ", 1)[0]
         self.assertIn("persist-credentials: false", checkout)
 
@@ -233,10 +233,30 @@ class WorkflowContract(unittest.TestCase):
                                          env=clean_environ() | {"GITHUB_REPOSITORY": "private-fixture-owner/custom-name"})
         self.assertEqual(result.strip(), "repository=ciallowrt")
 
+    def test_only_completed_cache_producers_save_after_validation_failure(self):
+        steps = self.text.split("\n      - name: ")[1:]
+        restores = [step for step in steps if "uses: actions/cache/restore@" in step]
+        saves = [step for step in steps if "uses: actions/cache/save@" in step]
+        self.assertGreaterEqual(len(restores), 6)
+        self.assertEqual(len(restores), len(saves))
+        for restore in restores:
+            name = re.search(r"^        id: (\w+)$", restore, re.M)[1]
+            self.assertIn("if: inputs.cold_cache != true", restore)
+            self.assertIn(f"path: &{name}_paths ", restore)
+            save, = [s for s in saves if f"path: *{name}_paths" in s]
+            self.assertIn("!cancelled()", save)
+            self.assertIn("inputs.cold_cache != true", save)
+            self.assertIn(f"steps.{name}.outputs.cache-hit != 'true'", save)
+            self.assertIn("key: ${{ steps." + name + ".outputs.cache-primary-key }}", save)
+            producer = {"downloads": "download", "busybox": "regressions"}.get(name, "build")
+            self.assertIn(f"steps.{producer}.outcome == 'success'", save)
+            self.assertLess(self.text.index(f"        id: {producer}\n"), self.text.index(save))
+            for step in (restore, save):
+                self.assertIn("continue-on-error: true", step)
+
     def test_cache_identity_and_honk_toolchain(self):
-        cache_count = self.text.count("uses: actions/cache@")
-        self.assertGreaterEqual(cache_count, 6)
-        self.assertEqual(self.text.count("if: inputs.cold_cache != true"), cache_count)
+        self.assertGreaterEqual(self.text.count("uses: actions/cache/restore@"), 6)
+        self.assertNotIn("uses: actions/cache@", self.text)
         for prefix in ("rc01-dl-${{ runner.os }}-", "rc01-ccache-v3-", "rc01-staging-v1-",
                        "rc01-busybox-v1-", "rc01-honk-cargo-v2-", "rc01-gobuild-v1-"):
             self.assertIn(prefix, self.text)

@@ -98,8 +98,9 @@ Actions 先用 `prepare-rc01.sh --feeds-only` 拉取并校验固定 feeds。
 本地准备默认使用源码引导。指定 `RC01_GO_BOOTSTRAP_MODE=external` 时需提供 `RC01_GO_BOOTSTRAP_ROOT`。
 准备脚本在 `make defconfig` 后复核两项引导配置。
 
-`cold_cache=true` 跳过下载、编译器与 Cargo 缓存。默认使用 `actions/cache@v5` 恢复缓存，
-作业成功后保存新缓存。并行构建失败时以单线程详细输出重试，两次输出共用 `build.log`。
+`cold_cache=true` 跳过下载、编译器与 Cargo 缓存。默认用 `actions/cache/restore@v5` 恢复缓存。
+下载、BusyBox 回归和固件构建各自成功后，即使后续校验失败，也会用原键保存对应的新缓存。
+取消作业、精确命中或该阶段未成功时跳过保存。并行构建失败时以单线程详细输出重试，两次输出共用 `build.log`。
 
 ## honk（实验，运行时未验证）
 

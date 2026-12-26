@@ -69,45 +69,48 @@ jobs:
             python3-pyelftools python3-cryptography rsync swig unzip file wget \
             cmake libclang-dev pkg-config ca-certificates xz-utils zstd device-tree-compiler mtd-utils squashfs-tools shellcheck busybox curl bzip2
 
-      - name: Cache source downloads
+      - name: Restore source downloads
+        id: downloads
         if: inputs.cold_cache != true
         continue-on-error: true
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: dl
+          path: &downloads_paths dl
           key: rc01-dl-${{ runner.os }}-${{ hashFiles('config/rc01/feeds.conf', 'config/rc01/patches/**', 'defconfig/qualcommbe-rc01.config') }}
           restore-keys: |
             rc01-dl-${{ runner.os }}-
 
-      - name: Cache compiler objects
+      - name: Restore compiler objects
+        id: compiler
         if: inputs.cold_cache != true
         continue-on-error: true
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: .ccache
+          path: &compiler_paths .ccache
           key: rc01-ccache-v3-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-${{ hashFiles('defconfig/qualcommbe-rc01.config', 'config/rc01/patches/**', 'target/linux/qualcommbe/**') }}
           restore-keys: |
             rc01-ccache-v3-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'target/linux/generic/kernel-6.18') }}-
 
-      - name: Cache host tools and toolchain
+      - name: Restore host tools and toolchain
         id: staging
         if: inputs.cold_cache != true
         continue-on-error: true
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: |
+          path: &staging_paths |
             staging_dir/host
             staging_dir/hostpkg
             staging_dir/toolchain-*
             staging_dir/.prepared
           key: rc01-staging-v1-${{ runner.os }}-${{ runner.arch }}-qualcommbe-ipq95xx-${{ hashFiles('tools/**', 'toolchain/**', 'include/toolchain*.mk', 'rules.mk', 'config/rc01/feeds.conf') }}-${{ inputs.go_bootstrap }}
 
-      - name: Cache host BusyBox for regression fixtures
+      - name: Restore host BusyBox for regression fixtures
+        id: busybox
         if: inputs.cold_cache != true
         continue-on-error: true
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/.cache/rc01-busybox
+          path: &busybox_paths ~/.cache/rc01-busybox
           key: rc01-busybox-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package/utils/busybox/**', 'scripts/rc01-verify-inputs.sh') }}
 
       - name: Check generated partition layout
@@ -145,6 +148,7 @@ jobs:
           echo "SOURCE_DATE_EPOCH=$(./scripts/get_source_date_epoch.sh)" >> "$GITHUB_ENV"
 
       - name: Download package sources
+        id: download
         shell: bash
         run: |
           set -o pipefail
@@ -153,6 +157,7 @@ jobs:
           fi
 
       - name: Run source-level regression checks
+        id: regressions
         shell: bash
         run: |
           set -euo pipefail
@@ -180,12 +185,13 @@ jobs:
           hash="$(sed -n 's/^PKG_HASH:=//p' feeds/daeuniverse/honk/Makefile)"
           python3 -B scripts/rc01-honk-toolchain.py "dl/$source" "$RC01_HONK_TAG" "$hash" >> "$GITHUB_OUTPUT"
 
-      - name: Cache honk Cargo registry and target
+      - name: Restore honk Cargo registry and target
+        id: cargo
         if: inputs.cold_cache != true
         continue-on-error: true
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: |
+          path: &cargo_paths |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
@@ -195,12 +201,13 @@ jobs:
             rc01-honk-cargo-v2-${{ runner.os }}-${{ runner.arch }}-
             rc01-honk-cargo-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Cache Go build objects
+      - name: Restore Go build objects
+        id: gobuild
         if: inputs.cold_cache != true
         continue-on-error: true
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: tmp/go-build
+          path: &gobuild_paths tmp/go-build
           key: rc01-gobuild-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.feeds.outputs.bootstrap || 'source' }}-${{ hashFiles('config/rc01/feeds.conf', 'config/rc01/patches/golang/**') }}
           restore-keys: |
             rc01-gobuild-v1-${{ runner.os }}-${{ runner.arch }}-
@@ -236,6 +243,7 @@ jobs:
             staging_dir/toolchain-*/.prepared staging_dir/toolchain-*/stamp/.* 2>/dev/null || true
 
       - name: Build firmware
+        id: build
         shell: bash
         run: |
           set -o pipefail
@@ -388,3 +396,70 @@ jobs:
             download.log
             build.log
             logs
+
+      # Cache only complete producer outputs, including after a later verification fails.
+      - name: Save source downloads
+        if: >-
+          !cancelled() && inputs.cold_cache != true && steps.download.outcome == 'success' &&
+          steps.downloads.outcome == 'success' && steps.downloads.outputs.cache-hit != 'true' &&
+          steps.downloads.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *downloads_paths
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      - name: Save compiler objects
+        if: >-
+          !cancelled() && inputs.cold_cache != true && steps.build.outcome == 'success' &&
+          steps.compiler.outcome == 'success' && steps.compiler.outputs.cache-hit != 'true' &&
+          steps.compiler.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *compiler_paths
+          key: ${{ steps.compiler.outputs.cache-primary-key }}
+
+      - name: Save host tools and toolchain
+        if: >-
+          !cancelled() && inputs.cold_cache != true && steps.build.outcome == 'success' &&
+          steps.staging.outcome == 'success' && steps.staging.outputs.cache-hit != 'true' &&
+          steps.staging.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *staging_paths
+          key: ${{ steps.staging.outputs.cache-primary-key }}
+
+      - name: Save host BusyBox for regression fixtures
+        if: >-
+          !cancelled() && inputs.cold_cache != true && steps.regressions.outcome == 'success' &&
+          steps.busybox.outcome == 'success' && steps.busybox.outputs.cache-hit != 'true' &&
+          steps.busybox.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *busybox_paths
+          key: ${{ steps.busybox.outputs.cache-primary-key }}
+
+      - name: Save honk Cargo registry and target
+        if: >-
+          !cancelled() && inputs.cold_cache != true && steps.build.outcome == 'success' &&
+          steps.cargo.outcome == 'success' && steps.cargo.outputs.cache-hit != 'true' &&
+          steps.cargo.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *cargo_paths
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+      - name: Save Go build objects
+        if: >-
+          !cancelled() && inputs.cold_cache != true && steps.build.outcome == 'success' &&
+          steps.gobuild.outcome == 'success' && steps.gobuild.outputs.cache-hit != 'true' &&
+          steps.gobuild.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: *gobuild_paths
+          key: ${{ steps.gobuild.outputs.cache-primary-key }}
