@@ -978,6 +978,7 @@ class Package(unittest.TestCase):
 if BUSYBOX:
     for _base in (Validation, Probing, Leds):
         globals()[_base.__name__ + "BusyBox"] = type(_base.__name__ + "BusyBox", (_base,), {"shell": "busybox"})
+    del _base  # unittest would discover Leds a second time through this alias.
 
 
 if __name__ == "__main__":
