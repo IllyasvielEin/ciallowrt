@@ -547,14 +547,20 @@ def verify_runtime_payload(root: bytes) -> dict:
     with tempfile.TemporaryDirectory(prefix='rc01-image-runtime-') as directory:
         path = Path(directory) / 'root.squashfs'
         path.write_bytes(root)
+
+        def read_shipped(name, stdout):
+            # Only honk-core is large enough to benefit from parallel decompression.
+            workers = [] if name == 'usr/bin/honk-core' else ['-processors', '1']
+            return subprocess.run(['unsquashfs', *workers, '-no-progress', '-cat', str(path), name],
+                                  stdout=stdout, stderr=subprocess.PIPE)
+
         for name, source in expected.items():
-            result = subprocess.run(['unsquashfs', '-no-progress', '-cat', str(path), name], capture_output=True)
+            result = read_shipped(name, subprocess.PIPE)
             require(result.returncode == 0 and result.stdout == source.read_bytes(),
                     'shipped runtime layout/preflight mismatch: ' + name)
         for name in ('usr/bin/honk-core', 'etc/config/honk', 'etc/uci-defaults/89-rc01-bypass',
                      'etc/uci-defaults/90-honk-autostart'):
-            result = subprocess.run(['unsquashfs', '-no-progress', '-cat', str(path), name],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            result = read_shipped(name, subprocess.DEVNULL)
             require(result.returncode == 0, 'missing honk runtime file: ' + name)
     return {'layout_id': LAYOUT['layout_id'], 'rootfs_partition_bytes': LAYOUT['partitions']['rootfs']['bytes'],
             'runtime_layout_files_verified': len(expected)}
