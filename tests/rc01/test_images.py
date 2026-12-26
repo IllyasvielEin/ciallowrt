@@ -12,6 +12,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -129,6 +130,21 @@ class Sysupgrade(unittest.TestCase):
                     else:
                         with self.assertRaises(images.VerificationError):
                             images.read_sysupgrade(path)
+
+
+class KernelImage(unittest.TestCase):
+    def test_bounded_header_reader_checks_length_and_gzip_trailer(self):
+        data = b"K" * 64 + bytes(1024 * 1024)
+        compressed = gzip.compress(data)
+        with mock.patch.object(images, "MAX_KERNEL_BYTES", len(data)):
+            self.assertEqual(images.kernel_header(compressed), (data[:64], len(data)))
+            for invalid in (gzip.compress(data[:63]), compressed + gzip.compress(b"x")):
+                with self.assertRaisesRegex(images.VerificationError, "decompressed kernel size"):
+                    images.kernel_header(invalid)
+            with self.assertRaises(gzip.BadGzipFile):
+                images.kernel_header(compressed[:-8] + bytes(8))
+            with self.assertRaises(EOFError):
+                images.kernel_header(compressed[:-1])
 
 
 class Ramoops(unittest.TestCase):

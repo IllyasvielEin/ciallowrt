@@ -25,6 +25,7 @@ LEB = LAYOUT['nand']['leb_bytes']
 PARTITION_PEBS = LAYOUT['partitions']['rootfs']['bytes'] // PEB
 RESERVE_PEBS = LAYOUT['nand']['bad_block_reserve_pebs'] + LAYOUT['nand']['ubi_overhead_pebs']
 MIN_DATA_BYTES = LAYOUT['ubi']['minimum_data_bytes']
+MAX_KERNEL_BYTES = 64 * 1024 * 1024
 CONFIGS = ("config@al02-c4", "config@al02-c6")
 
 
@@ -394,6 +395,20 @@ def verify_platform_dtb(tree: Fdt) -> dict:
             "reserved_regions": [{"node": n, "address": hex(a), "bytes": s} for n, a, s in regions]}
 
 
+def kernel_header(kernel: bytes) -> tuple[bytes, int]:
+    """Keep only the ARM64 header, but consume the gzip trailer and enforce the size limit."""
+    with gzip.GzipFile(fileobj=io.BytesIO(kernel)) as stream:
+        header = stream.read(64)
+        size = len(header)
+        while size <= MAX_KERNEL_BYTES:
+            count = len(stream.read(min(256 * 1024, MAX_KERNEL_BYTES + 1 - size)))
+            if not count:
+                break
+            size += count
+    require(64 <= size <= MAX_KERNEL_BYTES, "unexpected decompressed kernel size")
+    return header, size
+
+
 def verify_fit(blob: bytes) -> tuple[dict, Fdt]:
     fit = Fdt(blob)
     require(fit.string("/configurations", "default") == CONFIGS[0], "FIT default must be C4")
@@ -412,16 +427,14 @@ def verify_fit(blob: bytes) -> tuple[dict, Fdt]:
     dtb = fit.prop(dtb_path, "data")
     verify_hashes(fit, kernel_path, kernel)
     verify_hashes(fit, dtb_path, dtb)
-    with gzip.GzipFile(fileobj=io.BytesIO(kernel)) as stream:
-        image = stream.read(64 * 1024 * 1024 + 1)
-    require(64 <= len(image) <= 64 * 1024 * 1024, "unexpected decompressed kernel size")
-    require(image[56:60] == b"ARM\x64", "missing ARM64 Image header")
-    text_offset, image_size = struct.unpack_from("<QQ", image, 8)
+    header, decompressed_size = kernel_header(kernel)
+    require(header[56:60] == b"ARM\x64", "missing ARM64 Image header")
+    text_offset, image_size = struct.unpack_from("<QQ", header, 8)
     load = fit.cells(kernel_path, "load")
     entry = fit.cells(kernel_path, "entry")
     require(len(load) == 1 and entry == load, "unexpected kernel entry")
     require(load[0] >= 0x40000000 and (load[0] - text_offset) % 0x200000 == 0, "ARM64 alignment mismatch")
-    require(image_size >= len(image), "kernel footprint is smaller than Image")
+    require(image_size >= decompressed_size, "kernel footprint is smaller than Image")
     tree = Fdt(dtb)
     verify_kernel_memory(tree, load[0], image_size)
     verify_thermal_dtb(tree)
